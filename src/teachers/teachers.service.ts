@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { hash } from 'bcryptjs';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model, PipelineStage } from 'mongoose';
 import { PaginatedDto } from '../common/dto/paginated.dto.js';
@@ -15,6 +16,7 @@ import {
 import { getPaginationParams } from '../common/utils/pagination.util.js';
 import { SortDirection } from '../enums/sort-direction.enum.js';
 import { ClassStatus, TeacherStatus } from '../enums/status.enum.js';
+import { Role } from '../enums/role.enum.js';
 import {
   CourseModule,
   type CourseModuleDocument,
@@ -30,6 +32,7 @@ import {
 import { CreateTeacherDto } from './dto/create-teacher.dto.js';
 import { UpdateTeacherDto } from './dto/update-teacher.dto.js';
 import { Teacher, type TeacherDocument } from './schemas/teacher.schema.js';
+import { User, type UserDocument } from '../users/schemas/user.schema.js';
 
 const UPCOMING_SCHEDULE_LIMIT = 8;
 const ALLOWED_SORT_FIELDS = new Set([
@@ -91,6 +94,8 @@ export class TeachersService {
     private readonly studentModel: Model<StudentDocument>,
     @InjectModel(OnlineClass.name)
     private readonly onlineClassModel: Model<OnlineClassDocument>,
+    @InjectModel(User.name)
+    private readonly userModel: Model<UserDocument>,
   ) {}
 
   async getAllTeachers(
@@ -247,6 +252,7 @@ export class TeachersService {
           updatedAt: 1,
           assignedModules: 1,
           workload: 1,
+          password: 0,
         },
       },
     ];
@@ -373,6 +379,7 @@ export class TeachersService {
     await this.validateModuleIds(moduleIds);
 
     const id = await this.generateNextTeacherId();
+    const hashedPassword = await hash(dto.password, 10);
     const createdDoc = await this.teacherModel.create({
       id,
       fullName: dto.fullName.trim(),
@@ -384,6 +391,7 @@ export class TeachersService {
       moduleIds,
       joiningDate: dto.joiningDate,
       status: dto.status ?? TeacherStatus.ACTIVE,
+      password: hashedPassword,
     });
 
     if (moduleIds.length > 0) {
@@ -407,6 +415,27 @@ export class TeachersService {
       typeof createdDoc.toObject === 'function'
         ? (createdDoc.toObject() as Teacher)
         : (createdDoc as unknown as Teacher);
+
+    // Create User account for teacher login
+    const existingUsers = await this.userModel
+      .find({ id: /^USR-\d+$/ }, { id: 1 })
+      .lean<Pick<User, 'id'>[]>()
+      .exec();
+    const maxUserId = existingUsers.reduce((mx, u) => {
+      const num = Number(u.id.split('-')[1]) || 0;
+      return Math.max(mx, num);
+    }, 0);
+    const userId = `USR-${String(maxUserId + 1).padStart(3, '0')}`;
+    await this.userModel.create({
+      id: userId,
+      fullName: dto.fullName.trim(),
+      email: normalizedEmail,
+      passwordHash: hashedPassword,
+      role: Role.TEACHER,
+      isActive: true,
+      lastLoginAt: null,
+      teacherId: createdDoc.id,
+    });
 
     return this.buildTeacherProfile(teacher);
   }
@@ -474,6 +503,8 @@ export class TeachersService {
     if (dto.joiningDate !== undefined)
       updatePayload.joiningDate = dto.joiningDate;
     if (dto.status !== undefined) updatePayload.status = dto.status;
+    if (dto.password !== undefined)
+      (updatePayload as any).password = await hash(dto.password, 10);
 
     const updated =
       Object.keys(updatePayload).length > 0
@@ -510,7 +541,10 @@ export class TeachersService {
       this.onlineClassModel.deleteMany({ teacherId: id }).exec(),
     ]);
 
-    await this.teacherModel.deleteOne({ id }).exec();
+    await Promise.all([
+      this.teacherModel.deleteOne({ id }).exec(),
+      this.userModel.deleteOne({ teacherId: id, role: Role.TEACHER }).exec(),
+    ]);
 
     return {
       deleted: true,

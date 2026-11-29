@@ -29,6 +29,7 @@ import { SettingsModule } from './settings/settings.module.js';
 import { StorageModule } from './storage/storage.module.js';
 import { StudentAuthModule } from './student-auth/student-auth.module.js';
 import { StudentsModule } from './students/students.module.js';
+import { TeacherAuthModule } from './teacher-auth/teacher-auth.module.js';
 import { TeachersModule } from './teachers/teachers.module.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -72,6 +73,7 @@ export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
     AuthModule,
     StudentAuthModule,
+    TeacherAuthModule,
     BatchesModule,
     NoticesModule,
     NotificationsModule,

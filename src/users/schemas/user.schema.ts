@@ -40,6 +40,9 @@ export class User {
   @Prop({ type: String, default: null, index: true })
   studentId?: string | null;
 
+  @Prop({ type: String, default: null, index: true })
+  teacherId?: string | null;
+
   @Prop({ type: Boolean, default: false })
   mustChangePassword?: boolean;
 }
