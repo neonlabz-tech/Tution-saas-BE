@@ -298,6 +298,7 @@ export class StudentsService {
           moduleIds: dto.moduleIds,
           enrollmentDate: dto.enrollmentDate,
           status: dto.status,
+          role: Role.STUDENT,
         });
         createdStudent = doc.toObject();
         break;

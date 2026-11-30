@@ -418,6 +418,7 @@ export class TeachersService {
       joiningDate: dto.joiningDate,
       status: dto.status ?? TeacherStatus.ACTIVE,
       password: hashedPassword,
+      role: Role.TEACHER,
     });
 
     if (moduleIds.length > 0) {
