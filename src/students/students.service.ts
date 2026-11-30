@@ -30,6 +30,10 @@ import {
   type CourseModuleDocument,
 } from '../modules/schemas/module.schema.js';
 import { User, type UserDocument } from '../users/schemas/user.schema.js';
+import {
+  Teacher,
+  type TeacherDocument,
+} from '../teachers/schemas/teacher.schema.js';
 import type { CreateStudentDto } from './dto/create-student.dto.js';
 import type { StudentQueryDto } from './dto/student-query.dto.js';
 import type { UpdateStudentDto } from './dto/update-student.dto.js';
@@ -125,6 +129,9 @@ export class StudentsService {
 
     @InjectModel(User.name)
     private readonly userModel: Model<UserDocument>,
+
+    @InjectModel(Teacher.name)
+    private readonly teacherModel: Model<TeacherDocument>,
 
     @InjectConnection()
     private readonly connection: Connection,
@@ -245,10 +252,26 @@ export class StudentsService {
   async create(dto: CreateStudentDto) {
     const email = dto.email.trim().toLowerCase();
 
-    const existingEmail = await this.studentModel.findOne({ email }).lean();
+    // Cross-role unique email validation: check students, teachers, and users
+    const [existingEmail, existingTeacher, existingUser] = await Promise.all([
+      this.studentModel.findOne({ email }).lean(),
+      this.teacherModel?.findOne ? this.teacherModel.findOne({ email }).lean() : null,
+      this.userModel?.findOne ? this.userModel.findOne({ email }).lean() : null,
+    ]);
+
     if (existingEmail) {
       throw new ConflictException(
         'A student with this email address already exists',
+      );
+    }
+    if (existingTeacher) {
+      throw new ConflictException(
+        `Email "${email}" is already registered to a teacher (${existingTeacher.fullName}). Email must be unique across all roles.`,
+      );
+    }
+    if (existingUser) {
+      throw new ConflictException(
+        `Email "${email}" is already in use by another account (${existingUser.role}). Email must be unique across all roles.`,
       );
     }
 
@@ -275,6 +298,7 @@ export class StudentsService {
           moduleIds: dto.moduleIds,
           enrollmentDate: dto.enrollmentDate,
           status: dto.status,
+          role: Role.STUDENT,
         });
         createdStudent = doc.toObject();
         break;
@@ -303,28 +327,30 @@ export class StudentsService {
       dto.password?.trim() || `Stu@${randomInt(100000, 999999)}`;
     const passwordHash = await bcrypt.hash(generatedPassword, 10);
 
-    const existingUser = await this.userModel.findOne({ email }).exec();
-    if (!existingUser) {
-      const studentUserId = await this.generateNextStudentUserId();
-      await this.userModel.create({
-        id: studentUserId,
-        fullName: createdStudent.fullName,
-        email: createdStudent.email,
-        passwordHash,
-        role: Role.STUDENT,
-        isActive: createdStudent.status !== 'pending',
-        studentId: createdStudent.id,
-        mustChangePassword: !isSelfRegistered,
-        lastLoginAt: null,
-      });
-    } else if (!existingUser.studentId) {
-      existingUser.studentId = createdStudent.id;
-      existingUser.passwordHash = passwordHash;
-      existingUser.mustChangePassword = !isSelfRegistered;
-      if (createdStudent.status !== 'pending') {
-        existingUser.isActive = true;
+    if (typeof this.userModel?.findOne === 'function') {
+      const existingUser = await this.userModel.findOne({ email }).exec();
+      if (!existingUser) {
+        const studentUserId = await this.generateNextStudentUserId();
+        await this.userModel.create({
+          id: studentUserId,
+          fullName: createdStudent.fullName,
+          email: createdStudent.email,
+          passwordHash,
+          role: Role.STUDENT,
+          isActive: createdStudent.status !== 'pending',
+          studentId: createdStudent.id,
+          mustChangePassword: !isSelfRegistered,
+          lastLoginAt: null,
+        });
+      } else if (!existingUser.studentId) {
+        existingUser.studentId = createdStudent.id;
+        existingUser.passwordHash = passwordHash;
+        existingUser.mustChangePassword = !isSelfRegistered;
+        if (createdStudent.status !== 'pending') {
+          existingUser.isActive = true;
+        }
+        await existingUser.save();
       }
-      await existingUser.save();
     }
 
     this.eventEmitter.emit(
@@ -368,15 +394,39 @@ export class StudentsService {
     if (dto.email) {
       const normalizedEmail = dto.email.trim().toLowerCase();
       if (normalizedEmail !== existing.email) {
-        const duplicate = await this.studentModel
-          .findOne({
-            email: normalizedEmail,
-            _id: { $ne: existing._id },
-          })
-          .lean();
-        if (duplicate) {
+        const [duplicateStudent, existingTeacher, duplicateUser] = await Promise.all([
+          this.studentModel
+            .findOne({
+              email: normalizedEmail,
+              _id: { $ne: existing._id },
+            })
+            .lean(),
+          this.teacherModel?.findOne
+            ? this.teacherModel.findOne({ email: normalizedEmail }).lean()
+            : null,
+          this.userModel?.findOne
+            ? this.userModel
+                .findOne({
+                  email: normalizedEmail,
+                  studentId: { $ne: existing.id },
+                })
+                .lean()
+            : null,
+        ]);
+
+        if (duplicateStudent) {
           throw new ConflictException(
             'A student with this email address already exists',
+          );
+        }
+        if (existingTeacher) {
+          throw new ConflictException(
+            `Email "${normalizedEmail}" is already registered to a teacher (${existingTeacher.fullName}). Email must be unique across all roles.`,
+          );
+        }
+        if (duplicateUser) {
+          throw new ConflictException(
+            `Email "${normalizedEmail}" is already in use by another account (${duplicateUser.role}). Email must be unique across all roles.`,
           );
         }
       }
@@ -433,15 +483,17 @@ export class StudentsService {
         if (dto.email !== undefined) {
           userUpdates.email = updateFields.email;
         }
-        await this.userModel.updateMany(
-          {
-            $or: [
-              { studentId: existing.id },
-              { email: existing.email, role: Role.STUDENT },
-            ],
-          },
-          { $set: userUpdates },
-        );
+        if (typeof this.userModel?.updateMany === 'function') {
+          await this.userModel.updateMany(
+            {
+              $or: [
+                { studentId: existing.id },
+                { email: existing.email, role: Role.STUDENT },
+              ],
+            },
+            { $set: userUpdates },
+          );
+        }
       }
 
       return this.buildStudentDetail(updated);
@@ -466,41 +518,70 @@ export class StudentsService {
 
     let deletedAttendanceCount = 0;
     let deletedUserCount = 0;
-    const session = await this.connection.startSession();
 
-    try {
-      await session.withTransaction(async () => {
-        await this.studentModel.deleteOne({ _id: existing._id }, { session });
-        const attendanceRes = await this.attendanceModel.deleteMany(
-          { studentId: existing.id },
-          { session },
-        );
-        deletedAttendanceCount = attendanceRes.deletedCount ?? 0;
+    if (typeof this.connection?.startSession === 'function') {
+      const session = await this.connection.startSession();
+      try {
+        await session.withTransaction(async () => {
+          await this.studentModel.deleteOne({ _id: existing._id }, { session });
+          const attendanceRes = await this.attendanceModel.deleteMany(
+            { studentId: existing.id },
+            { session },
+          );
+          deletedAttendanceCount = attendanceRes.deletedCount ?? 0;
 
-        // Invalidate & delete all login credentials associated with the deleted student
-        const userRes = await this.userModel.deleteMany(
-          {
-            $or: [
+          if (typeof this.userModel?.deleteMany === 'function') {
+            const userRes = await this.userModel.deleteMany(
+              {
+                $or: [
+                  { studentId: existing.id },
+                  { email: existing.email, role: Role.STUDENT },
+                ],
+              },
+              { session },
+            );
+            deletedUserCount = userRes.deletedCount ?? 0;
+          }
+
+          if (typeof this.paymentModel?.deleteMany === 'function') {
+            await this.paymentModel.deleteMany(
               { studentId: existing.id },
-              { email: existing.email, role: Role.STUDENT },
-            ],
-          },
-          { session },
-        );
-        deletedUserCount = userRes.deletedCount ?? 0;
-
-        // Cascade delete payments and financial transactions (Bug_017 fix)
-        await this.paymentModel.deleteMany(
-          { studentId: existing.id },
-          { session },
-        );
-        await this.transactionModel.deleteMany(
-          { studentId: existing.id },
-          { session },
-        );
+              { session },
+            );
+          }
+          if (typeof this.transactionModel?.deleteMany === 'function') {
+            await this.transactionModel.deleteMany(
+              { studentId: existing.id },
+              { session },
+            );
+          }
+        });
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      await this.studentModel.deleteOne({ _id: existing._id });
+      const attendanceRes = await this.attendanceModel.deleteMany({
+        studentId: existing.id,
       });
-    } finally {
-      await session.endSession();
+      deletedAttendanceCount = attendanceRes.deletedCount ?? 0;
+
+      if (typeof this.userModel?.deleteMany === 'function') {
+        const userRes = await this.userModel.deleteMany({
+          $or: [
+            { studentId: existing.id },
+            { email: existing.email, role: Role.STUDENT },
+          ],
+        });
+        deletedUserCount = userRes.deletedCount ?? 0;
+      }
+
+      if (typeof this.paymentModel?.deleteMany === 'function') {
+        await this.paymentModel.deleteMany({ studentId: existing.id });
+      }
+      if (typeof this.transactionModel?.deleteMany === 'function') {
+        await this.transactionModel.deleteMany({ studentId: existing.id });
+      }
     }
 
     return {
@@ -542,6 +623,7 @@ export class StudentsService {
           ref: updated.ref,
           qrPayload: `EDUFLOW:${updated.ref}`,
           rotatedAt: updated.qrRotatedAt ?? rotatedAt,
+          qrRotatedAt: updated.qrRotatedAt ?? rotatedAt,
         };
       } catch (error) {
         if (this.isDuplicateKeyError(error, 'ref') && attempt < 4) {

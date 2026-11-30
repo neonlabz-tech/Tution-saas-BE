@@ -11,6 +11,7 @@ import { ClassStatus, ModuleStatus, TeacherStatus } from '../enums/status.enum.j
 import { CourseModule } from '../modules/schemas/module.schema.js';
 import { OnlineClass } from '../online-classes/schemas/online-class.schema.js';
 import { Student } from '../students/schemas/student.schema.js';
+import { User } from '../users/schemas/user.schema.js';
 import { Teacher } from './schemas/teacher.schema.js';
 import { TeachersService } from './teachers.service.js';
 
@@ -30,6 +31,7 @@ describe('TeachersService', () => {
   let moduleModel: Record<string, ReturnType<typeof vi.fn>>;
   let studentModel: Record<string, ReturnType<typeof vi.fn>>;
   let onlineClassModel: Record<string, ReturnType<typeof vi.fn>>;
+  let userModel: Record<string, ReturnType<typeof vi.fn>>;
 
   const sampleTeachers: Teacher[] = [
     {
@@ -127,6 +129,12 @@ describe('TeachersService', () => {
       find: vi.fn(),
       deleteMany: vi.fn(),
     };
+    userModel = {
+      find: vi.fn().mockReturnValue(mockQuery([])),
+      findOne: vi.fn().mockReturnValue(mockQuery(null)),
+      create: vi.fn().mockResolvedValue({}),
+      deleteOne: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue({ deletedCount: 1 }) }),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -135,6 +143,7 @@ describe('TeachersService', () => {
         { provide: getModelToken(CourseModule.name), useValue: moduleModel },
         { provide: getModelToken(Student.name), useValue: studentModel },
         { provide: getModelToken(OnlineClass.name), useValue: onlineClassModel },
+        { provide: getModelToken(User.name), useValue: userModel },
       ],
     }).compile();
 

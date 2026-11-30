@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { HydratedDocument } from 'mongoose';
 import { TeacherStatus } from '../../enums/status.enum.js';
+import { Role } from '../../enums/role.enum.js';
 
 export type TeacherDocument = HydratedDocument<Teacher>;
 
@@ -43,6 +44,14 @@ export class Teacher {
     index: true,
   })
   status: TeacherStatus;
+
+  @Prop({
+    type: String,
+    enum: Object.values(Role),
+    default: Role.TEACHER,
+    index: true,
+  })
+  role?: string;
 }
 
 export const TeacherSchema = SchemaFactory.createForClass(Teacher);

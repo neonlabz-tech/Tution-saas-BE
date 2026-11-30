@@ -1,5 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { HydratedDocument } from 'mongoose';
+import { Role } from '../../enums/role.enum.js';
 
 export const STUDENT_STATUSES = [
   'pending',
@@ -57,6 +58,14 @@ export class Student {
     index: true,
   })
   status!: StudentStatus;
+
+  @Prop({
+    type: String,
+    enum: Object.values(Role),
+    default: Role.STUDENT,
+    index: true,
+  })
+  role?: string;
 
   @Prop({ type: Date })
   qrRotatedAt?: Date;
