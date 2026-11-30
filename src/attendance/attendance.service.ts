@@ -1140,9 +1140,18 @@ export class AttendanceService {
       filter.date = dateFilter;
     }
 
-    return this.attendanceModel
+    let chain = this.attendanceModel
       .find(filter)
-      .sort({ date: -1, createdAt: -1 })
+      .sort({ date: -1, createdAt: -1 });
+
+    if (query.page && query.page > 1 && query.limit) {
+      chain = chain.skip((query.page - 1) * query.limit);
+    }
+    if (query.limit) {
+      chain = chain.limit(query.limit);
+    }
+
+    return chain
       .lean<AttendanceRecord[]>()
       .exec();
   }

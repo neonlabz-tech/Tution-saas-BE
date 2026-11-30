@@ -20,12 +20,20 @@ import {
   Transaction,
   type TransactionDocument,
 } from '../finance/schemas/transaction.schema.js';
+import {
+  Payment,
+  type PaymentDocument,
+} from '../payments/schemas/payment.schema.js';
 import { MailService } from '../mail/mail.service.js';
 import {
   CourseModule,
   type CourseModuleDocument,
 } from '../modules/schemas/module.schema.js';
 import { User, type UserDocument } from '../users/schemas/user.schema.js';
+import {
+  Teacher,
+  type TeacherDocument,
+} from '../teachers/schemas/teacher.schema.js';
 import type { CreateStudentDto } from './dto/create-student.dto.js';
 import type { StudentQueryDto } from './dto/student-query.dto.js';
 import type { UpdateStudentDto } from './dto/update-student.dto.js';
@@ -116,8 +124,14 @@ export class StudentsService {
     @InjectModel(Transaction.name)
     private readonly transactionModel: Model<TransactionDocument>,
 
+    @InjectModel(Payment.name)
+    private readonly paymentModel: Model<PaymentDocument>,
+
     @InjectModel(User.name)
     private readonly userModel: Model<UserDocument>,
+
+    @InjectModel(Teacher.name)
+    private readonly teacherModel: Model<TeacherDocument>,
 
     @InjectConnection()
     private readonly connection: Connection,
@@ -238,10 +252,26 @@ export class StudentsService {
   async create(dto: CreateStudentDto) {
     const email = dto.email.trim().toLowerCase();
 
-    const existingEmail = await this.studentModel.findOne({ email }).lean();
+    // Cross-role unique email validation: check students, teachers, and users
+    const [existingEmail, existingTeacher, existingUser] = await Promise.all([
+      this.studentModel.findOne({ email }).lean(),
+      this.teacherModel?.findOne ? this.teacherModel.findOne({ email }).lean() : null,
+      this.userModel?.findOne ? this.userModel.findOne({ email }).lean() : null,
+    ]);
+
     if (existingEmail) {
       throw new ConflictException(
         'A student with this email address already exists',
+      );
+    }
+    if (existingTeacher) {
+      throw new ConflictException(
+        `Email "${email}" is already registered to a teacher (${existingTeacher.fullName}). Email must be unique across all roles.`,
+      );
+    }
+    if (existingUser) {
+      throw new ConflictException(
+        `Email "${email}" is already in use by another account (${existingUser.role}). Email must be unique across all roles.`,
       );
     }
 
@@ -363,15 +393,39 @@ export class StudentsService {
     if (dto.email) {
       const normalizedEmail = dto.email.trim().toLowerCase();
       if (normalizedEmail !== existing.email) {
-        const duplicate = await this.studentModel
-          .findOne({
-            email: normalizedEmail,
-            _id: { $ne: existing._id },
-          })
-          .lean();
-        if (duplicate) {
+        const [duplicateStudent, existingTeacher, duplicateUser] = await Promise.all([
+          this.studentModel
+            .findOne({
+              email: normalizedEmail,
+              _id: { $ne: existing._id },
+            })
+            .lean(),
+          this.teacherModel?.findOne
+            ? this.teacherModel.findOne({ email: normalizedEmail }).lean()
+            : null,
+          this.userModel?.findOne
+            ? this.userModel
+                .findOne({
+                  email: normalizedEmail,
+                  studentId: { $ne: existing.id },
+                })
+                .lean()
+            : null,
+        ]);
+
+        if (duplicateStudent) {
           throw new ConflictException(
             'A student with this email address already exists',
+          );
+        }
+        if (existingTeacher) {
+          throw new ConflictException(
+            `Email "${normalizedEmail}" is already registered to a teacher (${existingTeacher.fullName}). Email must be unique across all roles.`,
+          );
+        }
+        if (duplicateUser) {
+          throw new ConflictException(
+            `Email "${normalizedEmail}" is already in use by another account (${duplicateUser.role}). Email must be unique across all roles.`,
           );
         }
       }
@@ -487,6 +541,19 @@ export class StudentsService {
             );
             deletedUserCount = userRes.deletedCount ?? 0;
           }
+
+          if (typeof this.paymentModel?.deleteMany === 'function') {
+            await this.paymentModel.deleteMany(
+              { studentId: existing.id },
+              { session },
+            );
+          }
+          if (typeof this.transactionModel?.deleteMany === 'function') {
+            await this.transactionModel.deleteMany(
+              { studentId: existing.id },
+              { session },
+            );
+          }
         });
       } finally {
         await session.endSession();
@@ -506,6 +573,13 @@ export class StudentsService {
           ],
         });
         deletedUserCount = userRes.deletedCount ?? 0;
+      }
+
+      if (typeof this.paymentModel?.deleteMany === 'function') {
+        await this.paymentModel.deleteMany({ studentId: existing.id });
+      }
+      if (typeof this.transactionModel?.deleteMany === 'function') {
+        await this.transactionModel.deleteMany({ studentId: existing.id });
       }
     }
 

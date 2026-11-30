@@ -172,8 +172,19 @@ export class TeachersService {
       {
         $lookup: {
           from: 'modules',
-          localField: 'id',
-          foreignField: 'teacherId',
+          let: { teacherId: '$id', tModIds: { $ifNull: ['$moduleIds', []] } },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $or: [
+                    { $eq: ['$teacherId', '$$teacherId'] },
+                    { $in: ['$id', '$$tModIds'] },
+                  ],
+                },
+              },
+            },
+          ],
           as: 'assignedModulesRaw',
         },
       },
@@ -224,13 +235,7 @@ export class TeachersService {
             },
           },
           workload: {
-            modulesCount: {
-              $cond: [
-                { $gt: [{ $size: '$assignedModulesRaw' }, 0] },
-                { $size: '$assignedModulesRaw' },
-                { $size: { $ifNull: ['$moduleIds', []] } },
-              ],
-            },
+            modulesCount: { $size: '$assignedModulesRaw' },
             studentsCount: { $size: '$enrolledStudents' },
           },
         },
@@ -252,7 +257,6 @@ export class TeachersService {
           updatedAt: 1,
           assignedModules: 1,
           workload: 1,
-          password: 0,
         },
       },
     ];
@@ -354,13 +358,34 @@ export class TeachersService {
 
   async create(dto: CreateTeacherDto): Promise<TeacherProfileResponse> {
     const normalizedEmail = dto.email.trim().toLowerCase();
-    const existingEmail = await this.teacherModel
-      .findOne({ email: normalizedEmail })
-      .lean<Teacher>()
-      .exec();
+
+    // Cross-role unique email validation: check teachers, students, and users
+    const [existingEmail, existingStudent, existingUser] = await Promise.all([
+      this.teacherModel
+        .findOne({ email: normalizedEmail })
+        .lean<Teacher>()
+        .exec(),
+      this.studentModel?.findOne
+        ? this.studentModel.findOne({ email: normalizedEmail }).lean()
+        : null,
+      this.userModel?.findOne
+        ? this.userModel.findOne({ email: normalizedEmail }).lean<User>().exec()
+        : null,
+    ]);
+
     if (existingEmail) {
       throw new ConflictException(
         `A teacher with email "${normalizedEmail}" already exists`,
+      );
+    }
+    if (existingStudent) {
+      throw new ConflictException(
+        `Email "${normalizedEmail}" is already registered to a student (${existingStudent.fullName}). Email must be unique across all roles.`,
+      );
+    }
+    if (existingUser) {
+      throw new ConflictException(
+        `Email "${normalizedEmail}" is already in use by another account (${existingUser.role}). Email must be unique across all roles.`,
       );
     }
 
@@ -460,13 +485,35 @@ export class TeachersService {
     if (dto.email !== undefined) {
       normalizedEmail = dto.email.trim().toLowerCase();
       if (normalizedEmail !== existing.email) {
-        const emailOwner = await this.teacherModel
-          .findOne({ email: normalizedEmail, id: { $ne: id } })
-          .lean<Teacher>()
-          .exec();
+        const [emailOwner, existingStudent, duplicateUser] = await Promise.all([
+          this.teacherModel
+            .findOne({ email: normalizedEmail, id: { $ne: id } })
+            .lean<Teacher>()
+            .exec(),
+          this.studentModel?.findOne
+            ? this.studentModel.findOne({ email: normalizedEmail }).lean()
+            : null,
+          this.userModel?.findOne
+            ? this.userModel
+                .findOne({ email: normalizedEmail, teacherId: { $ne: id } })
+                .lean<User>()
+                .exec()
+            : null,
+        ]);
+
         if (emailOwner) {
           throw new ConflictException(
             `A teacher with email "${normalizedEmail}" already exists`,
+          );
+        }
+        if (existingStudent) {
+          throw new ConflictException(
+            `Email "${normalizedEmail}" is already registered to a student (${existingStudent.fullName}). Email must be unique across all roles.`,
+          );
+        }
+        if (duplicateUser) {
+          throw new ConflictException(
+            `Email "${normalizedEmail}" is already in use by another account (${duplicateUser.role}). Email must be unique across all roles.`,
           );
         }
       }
@@ -564,12 +611,18 @@ export class TeachersService {
     teacher: Teacher,
   ): Promise<TeacherProfileResponse> {
     const assignedRaw = await this.moduleModel
-      .find({ teacherId: teacher.id })
+      .find({
+        $or: [
+          { teacherId: teacher.id },
+          { id: { $in: teacher.moduleIds ?? [] } },
+        ],
+      })
       .lean<CourseModule[]>()
       .exec();
 
     const assignedModuleIds = assignedRaw.map((m) => m.id);
     const todayPrefix = new Date().toISOString().slice(0, 10);
+    const isInactive = teacher.status === TeacherStatus.INACTIVE;
 
     const [students, upcomingSchedule] = await Promise.all([
       assignedModuleIds.length > 0
@@ -578,16 +631,18 @@ export class TeachersService {
             .lean<Pick<Student, 'id' | 'moduleIds'>[]>()
             .exec()
         : Promise.resolve([]),
-      this.onlineClassModel
-        .find({
-          teacherId: teacher.id,
-          status: { $ne: ClassStatus.CANCELLED },
-          start: { $gte: todayPrefix },
-        })
-        .sort({ start: 1 })
-        .limit(UPCOMING_SCHEDULE_LIMIT)
-        .lean<OnlineClass[]>()
-        .exec(),
+      !isInactive
+        ? this.onlineClassModel
+            .find({
+              teacherId: teacher.id,
+              status: { $ne: ClassStatus.CANCELLED },
+              start: { $gte: todayPrefix },
+            })
+            .sort({ start: 1 })
+            .limit(UPCOMING_SCHEDULE_LIMIT)
+            .lean<OnlineClass[]>()
+            .exec()
+        : Promise.resolve([]),
     ]);
 
     const { assignedModules, workload } = this.computeWorkload(
@@ -596,20 +651,18 @@ export class TeachersService {
       students,
     );
 
-    const fallbackModuleCount =
-      assignedModules.length > 0
-        ? assignedModules.length
-        : (teacher.moduleIds?.length ?? 0);
-
     return {
       ...teacher,
       moduleIds: teacher.moduleIds ?? [],
       assignedModules,
+      upcomingSchedule,
       workload: {
         ...workload,
-        modulesCount: fallbackModuleCount,
+        modulesCount:
+          assignedModules.length > 0
+            ? assignedModules.length
+            : (teacher.moduleIds?.length ?? 0),
       },
-      upcomingSchedule,
     };
   }
 

@@ -47,6 +47,20 @@ describe('StudentsService', () => {
   };
   let transactionModel: {
     find: ReturnType<typeof vi.fn>;
+    deleteMany: ReturnType<typeof vi.fn>;
+  };
+  let paymentModel: {
+    deleteMany: ReturnType<typeof vi.fn>;
+  };
+  let userModel: {
+    find?: ReturnType<typeof vi.fn>;
+    findOne: ReturnType<typeof vi.fn>;
+    create: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+    deleteMany: ReturnType<typeof vi.fn>;
+  };
+  let teacherModel: {
+    findOne: ReturnType<typeof vi.fn>;
   };
   let mockSession: {
     withTransaction: ReturnType<typeof vi.fn>;
@@ -57,6 +71,9 @@ describe('StudentsService', () => {
   };
   let eventEmitter: {
     emit: ReturnType<typeof vi.fn>;
+  };
+  let mailService: {
+    sendStudentCredentialsEmail: ReturnType<typeof vi.fn>;
   };
 
   const sampleModules = [
@@ -108,6 +125,23 @@ describe('StudentsService', () => {
 
     transactionModel = {
       find: vi.fn(),
+      deleteMany: vi.fn().mockResolvedValue({ deletedCount: 0 }),
+    };
+
+    paymentModel = {
+      deleteMany: vi.fn().mockResolvedValue({ deletedCount: 0 }),
+    };
+
+    userModel = {
+      find: vi.fn().mockReturnValue(createChainableQuery([])),
+      findOne: vi.fn().mockReturnValue(createChainableQuery(null)),
+      create: vi.fn().mockResolvedValue({ id: 'usr_1', email: 'test@example.com' }),
+      updateMany: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue({ modifiedCount: 1 }) }),
+      deleteMany: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+    };
+
+    teacherModel = {
+      findOne: vi.fn().mockReturnValue(createChainableQuery(null)),
     };
 
     mockSession = {
@@ -125,12 +159,8 @@ describe('StudentsService', () => {
       emit: vi.fn(),
     };
 
-    const userModel = {
-      find: vi.fn().mockReturnValue(createChainableQuery([])),
-      findOne: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue(null) }),
-      create: vi.fn().mockResolvedValue({}),
-      updateMany: vi.fn().mockResolvedValue({}),
-      deleteMany: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+    mailService = {
+      sendStudentCredentialsEmail: vi.fn().mockResolvedValue(undefined),
     };
 
     service = new StudentsService(
@@ -139,9 +169,12 @@ describe('StudentsService', () => {
       moduleModel as never,
       attendanceModel as never,
       transactionModel as never,
+      paymentModel as never,
       userModel as never,
+      teacherModel as never,
       connection as never,
       eventEmitter as never,
+      mailService as never,
     );
   });
 
