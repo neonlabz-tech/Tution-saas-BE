@@ -33,6 +33,9 @@ export class Teacher {
   @Prop({ required: true })
   joiningDate: string;
 
+  @Prop({ required: true, select: false })
+  password: string;
+
   @Prop({
     type: String,
     enum: Object.values(TeacherStatus),

@@ -42,6 +42,10 @@ export class CreateTeacherDto {
   })
   joiningDate: string;
 
+  @IsString()
+  @MinLength(8, { message: 'Password must be at least 8 characters' })
+  password: string;
+
   @IsOptional()
   @IsEnum(TeacherStatus)
   status?: TeacherStatus;

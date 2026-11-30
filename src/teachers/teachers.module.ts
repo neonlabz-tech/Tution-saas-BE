@@ -9,6 +9,7 @@ import {
   OnlineClassSchema,
 } from '../online-classes/schemas/online-class.schema.js';
 import { Student, StudentSchema } from '../students/schemas/student.schema.js';
+import { User, UserSchema } from '../users/schemas/user.schema.js';
 import { Teacher, TeacherSchema } from './schemas/teacher.schema.js';
 import { TeachersController } from './teachers.controller.js';
 import { TeachersService } from './teachers.service.js';
@@ -20,6 +21,7 @@ import { TeachersService } from './teachers.service.js';
       { name: CourseModule.name, schema: CourseModuleSchema },
       { name: Student.name, schema: StudentSchema },
       { name: OnlineClass.name, schema: OnlineClassSchema },
+      { name: User.name, schema: UserSchema },
     ]),
   ],
   controllers: [TeachersController],
