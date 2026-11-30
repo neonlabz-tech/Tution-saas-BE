@@ -24,6 +24,13 @@ import {
   type TeacherListItem,
   type TeachersMetrics,
 } from './teachers.service.js';
+import { IsString, MinLength } from 'class-validator';
+
+class ChangePasswordDto {
+  @IsString()
+  @MinLength(8, { message: 'Password must be at least 8 characters' })
+  password: string;
+}
 
 @Controller('teachers')
 @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN)
@@ -73,6 +80,15 @@ export class TeachersController {
   @Patch(':id')
   update(@Param('id') id: string, @Body() dto: UpdateTeacherDto) {
     return this.teachersService.update(id, dto);
+  }
+
+  @Patch(':id/password')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  changePassword(
+    @Param('id') id: string,
+    @Body() dto: ChangePasswordDto,
+  ) {
+    return this.teachersService.update(id, { password: dto.password });
   }
 
   @Delete(':id')

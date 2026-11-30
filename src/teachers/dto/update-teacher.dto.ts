@@ -51,6 +51,11 @@ export class UpdateTeacherDto {
   status?: TeacherStatus;
 
   @IsOptional()
+  @IsString()
+  @MinLength(8, { message: 'Password must be at least 8 characters' })
+  password?: string;
+
+  @IsOptional()
   @IsArray()
   @IsString({ each: true })
   moduleIds?: string[];

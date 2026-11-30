@@ -82,7 +82,7 @@ export class StudentsController {
     return this.studentsService.findAll(query);
   }
 
-  @Public()
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
   @Get('lookup')
   @ApiOperation({
     summary: 'Look up student by EDUFLOW:<ref>, raw <ref>, STU-YYYY-NNN, or email',
@@ -96,7 +96,7 @@ export class StudentsController {
     return this.studentsService.lookupByCode(query.code);
   }
 
-  @Public()
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
   @Get(':id')
   @ApiOperation({
     summary: 'Fetch full student detail by STU-YYYY-NNN or database ID',
@@ -172,6 +172,15 @@ export class StudentsController {
   @ApiResponse({ status: 200, description: 'Students moved to new batch successfully' })
   moveBatch(@Body() body: { studentIds: string[]; targetBatch: string }) {
     return this.studentsService.moveStudentsToBatch(body.studentIds, body.targetBatch);
+  }
+
+  @Post(':id/verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify pending student and activate student portal account' })
+  @ApiParam({ name: 'id', description: 'Student ID (STU-YYYY-NNN) or Mongo _id' })
+  @ApiResponse({ status: 200, description: 'Student verified and activated' })
+  verify(@Param('id') id: string) {
+    return this.studentsService.verifyStudent(id);
   }
 
   @Patch(':id')

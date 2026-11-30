@@ -48,7 +48,7 @@ export interface OverviewSummary {
 export interface OverviewKpis {
   totalStudents: {
     value: number;
-    delta: number;
+    delta?: number;
     spark: number[];
   };
   activeStudents: {
@@ -71,12 +71,12 @@ export interface OverviewKpis {
   };
   monthlyIncome: {
     value: number;
-    delta: number;
+    delta?: number;
     spark: number[];
   };
   monthlyExpenses: {
     value: number;
-    delta: number;
+    delta?: number;
     spark: number[];
   };
   outstandingPayments: {
@@ -217,8 +217,10 @@ function buildMonths(count: number, now: Date) {
   });
 }
 
-function pctDelta(current: number, previous: number): number {
-  return previous ? Math.round(((current - previous) / previous) * 100) : 0;
+function pctDelta(current: number, previous: number): number | undefined {
+  if (!previous) return undefined;
+  const delta = Math.round(((current - previous) / previous) * 100);
+  return delta !== 0 ? delta : undefined;
 }
 
 function computeAttendanceRate(records: Pick<AttendanceRecord, 'status'>[]) {
@@ -435,7 +437,7 @@ export class OverviewService {
     let studentsWithBalances = 0;
     for (const student of students) {
       if (student.status === 'graduated') continue;
-      const feeTotal = student.moduleIds.reduce(
+      const feeTotal = (student.moduleIds || []).reduce(
         (sum, id) => sum + (feeMap.get(id) ?? 0),
         0,
       );
@@ -479,7 +481,12 @@ export class OverviewService {
           percentOfEnrollment: students.length
             ? Math.round((activeStudents / students.length) * 100)
             : 0,
-          spark: studentEnrollment.map((m) => m.added + 2),
+          spark: months12.map(
+            (m) =>
+              students.filter(
+                (s) => s.status === 'active' && s.enrollmentDate <= m.end,
+              ).length,
+          ),
         },
         totalTeachers: {
           value: teachers.length,
@@ -554,7 +561,11 @@ export class OverviewService {
       }));
 
     const recentRegistrations: RecentRegistrationItem[] = [...students]
-      .sort((a, b) => b.enrollmentDate.localeCompare(a.enrollmentDate))
+      .sort(
+        (a, b) =>
+          b.enrollmentDate.localeCompare(a.enrollmentDate) ||
+          b.id.localeCompare(a.id),
+      )
       .slice(0, 5)
       .map((s) => ({
         id: s.id,
@@ -571,7 +582,7 @@ export class OverviewService {
           t.category === 'Tuition fees' &&
           Boolean(t.studentId),
       )
-      .sort((a, b) => b.date.localeCompare(a.date))
+      .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
       .slice(0, 5)
       .map((p) => ({
         id: p.id,
