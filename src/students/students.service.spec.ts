@@ -15,11 +15,11 @@ function createChainableQuery<T>(result: T) {
     skip: vi.fn().mockReturnThis(),
     limit: vi.fn().mockReturnThis(),
     exec: vi.fn().mockResolvedValue(result),
-    lean: vi.fn().mockImplementation(() => {
-      const leanObj = Promise.resolve(result);
-      (leanObj as any).exec = vi.fn().mockResolvedValue(result);
-      return leanObj;
-    }),
+    lean: vi.fn().mockReturnValue(
+      Object.assign(Promise.resolve(result), {
+        exec: vi.fn().mockResolvedValue(result),
+      }),
+    ),
   };
   return query;
 }
@@ -53,10 +53,14 @@ describe('StudentsService', () => {
     deleteMany: ReturnType<typeof vi.fn>;
   };
   let userModel: {
+    find?: ReturnType<typeof vi.fn>;
     findOne: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
+  };
+  let teacherModel: {
+    findOne: ReturnType<typeof vi.fn>;
   };
   let mockSession: {
     withTransaction: ReturnType<typeof vi.fn>;
@@ -130,10 +134,14 @@ describe('StudentsService', () => {
 
     userModel = {
       find: vi.fn().mockReturnValue(createChainableQuery([])),
-      findOne: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue(null) }),
+      findOne: vi.fn().mockReturnValue(createChainableQuery(null)),
       create: vi.fn().mockResolvedValue({ id: 'usr_1', email: 'test@example.com' }),
       updateMany: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue({ modifiedCount: 1 }) }),
-      deleteMany: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue({ deletedCount: 0 }) }),
+      deleteMany: vi.fn().mockResolvedValue({ deletedCount: 1 }),
+    };
+
+    teacherModel = {
+      findOne: vi.fn().mockReturnValue(createChainableQuery(null)),
     };
 
     mockSession = {
@@ -163,6 +171,7 @@ describe('StudentsService', () => {
       transactionModel as never,
       paymentModel as never,
       userModel as never,
+      teacherModel as never,
       connection as never,
       eventEmitter as never,
       mailService as never,
@@ -590,7 +599,7 @@ describe('StudentsService', () => {
         deleted: true,
         id: 'STU-2026-001',
         deletedAttendanceCount: 4,
-        deletedUserCount: 0,
+        deletedUserCount: 1,
       });
     });
 

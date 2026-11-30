@@ -1,3 +1,10 @@
+import dns from 'node:dns';
+try {
+  dns.setServers(['8.8.8.8', '1.1.1.1']);
+} catch {
+  // ignore fallback
+}
+
 import {
   BadRequestException,
   Logger,
@@ -17,13 +24,20 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     instrument: ObserveInstrument,
   });
-  const allowedOrigins = (
-    process.env.CORS_ORIGINS ??
-    'https://tution-saas-fe.vercel.app,http://localhost:3000,http://localhost:3001'
-  )
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean);
+  const allowedOrigins = [
+    ...(process.env.CORS_ORIGINS ?? 'https://tution-saas-fe.vercel.app,http://localhost:3000,http://localhost:3001')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+    process.env.FRONTEND_URL,
+    'http://localhost:5714',
+    'http://localhost:5173',
+    'http://127.0.0.1:5714',
+    'http://127.0.0.1:5173',
+    'http://localhost:4000',
+    'http://localhost:3000',
+    'http://localhost:3001',
+  ].filter(Boolean) as string[];
 
   app.enableCors({
     origin: (
@@ -33,6 +47,7 @@ async function bootstrap() {
       if (
         !origin ||
         allowedOrigins.includes(origin) ||
+        allowedOrigins.some((allowed) => origin.startsWith(allowed)) ||
         process.env.NODE_ENV !== 'production'
       ) {
         callback(null, true);
