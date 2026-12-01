@@ -88,6 +88,7 @@ export class StorageController {
   }
 
   @Delete()
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER)
   async deleteFile(@Query('key') key: string) {
     if (!key) {
       throw new BadRequestException('key query parameter is required');

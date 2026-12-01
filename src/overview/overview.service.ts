@@ -436,7 +436,7 @@ export class OverviewService {
     let totalOutstanding = 0;
     let studentsWithBalances = 0;
     for (const student of students) {
-      if (student.status === 'graduated') continue;
+      if (student.status !== 'active') continue;
       const feeTotal = (student.moduleIds || []).reduce(
         (sum, id) => sum + (feeMap.get(id) ?? 0),
         0,

@@ -13,6 +13,9 @@ import type { AuthenticatedUser } from '../../decorators/current-user.decorator.
 import { IS_PUBLIC_KEY } from '../../decorators/public.decorator.js';
 import { AUTH_COOKIE_NAME, extractCookieToken } from '../auth-cookie.js';
 
+const STUDENT_COOKIE_NAME = 'eduflow_student_token';
+const TEACHER_COOKIE_NAME = 'eduflow_teacher_token';
+
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   constructor(
@@ -34,15 +37,25 @@ export class JwtAuthGuard implements CanActivate {
       user?: AuthenticatedUser;
     }>();
 
-    const cookieToken =
-      request.cookies?.[AUTH_COOKIE_NAME] ??
-      extractCookieToken(request.headers?.cookie);
     const authHeader = request.headers?.authorization;
     const bearerToken =
       authHeader && authHeader.startsWith('Bearer ')
         ? authHeader.slice(7).trim()
         : null;
-    const token = cookieToken || bearerToken;
+    const adminCookieToken =
+      request.cookies?.[AUTH_COOKIE_NAME] ??
+      extractCookieToken(request.headers?.cookie, AUTH_COOKIE_NAME);
+    const teacherCookieToken =
+      request.cookies?.[TEACHER_COOKIE_NAME] ??
+      extractCookieToken(request.headers?.cookie, TEACHER_COOKIE_NAME);
+    const studentCookieToken =
+      request.cookies?.[STUDENT_COOKIE_NAME] ??
+      extractCookieToken(request.headers?.cookie, STUDENT_COOKIE_NAME);
+
+    // Explicit Authorization Bearer token takes precedence over cookies so portal sessions
+    // or console API requests with a specific token are never overridden by another tab's cookie.
+    const token =
+      bearerToken || adminCookieToken || teacherCookieToken || studentCookieToken;
 
     if (!token) {
       throw new UnauthorizedException('Missing or invalid authorization token');

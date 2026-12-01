@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
   Patch,
   Post,
   Query,
@@ -45,6 +46,11 @@ export function getStudentCookieOptions(maxAgeMs = STUDENT_COOKIE_MAX_AGE): Cook
 export class StudentAuthController {
   constructor(private readonly studentAuthService: StudentAuthService) {}
 
+  @Get('registration-options')
+  async getRegistrationOptions() {
+    return this.studentAuthService.getRegistrationOptions();
+  }
+
   @Get('check-account')
   async checkAccount(@Query('email') email: string) {
     return this.studentAuthService.checkAccount(email);
@@ -75,6 +81,33 @@ export class StudentAuthController {
   @Get('me')
   async me(@CurrentUser() user: AuthenticatedUser) {
     return this.studentAuthService.me(user.sub);
+  }
+
+  @UseGuards(StudentJwtGuard)
+  @Get('portal')
+  async portal(@CurrentUser() user: AuthenticatedUser) {
+    return this.studentAuthService.getPortalData(user);
+  }
+
+  @UseGuards(StudentJwtGuard)
+  @Get('notifications')
+  async notifications(@CurrentUser() user: AuthenticatedUser) {
+    return this.studentAuthService.getStudentNotifications(user);
+  }
+
+  @UseGuards(StudentJwtGuard)
+  @Patch('notifications/read-all')
+  async markAllNotificationsRead(@CurrentUser() user: AuthenticatedUser) {
+    return this.studentAuthService.markAllStudentNotificationsRead(user);
+  }
+
+  @UseGuards(StudentJwtGuard)
+  @Patch('notifications/:id/read')
+  async markNotificationRead(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.studentAuthService.markStudentNotificationRead(id, user);
   }
 
   @UseGuards(StudentJwtGuard)

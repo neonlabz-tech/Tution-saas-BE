@@ -8,6 +8,7 @@ import {
   CourseModule,
   CourseModuleSchema,
 } from '../modules/schemas/module.schema.js';
+import { Notice, NoticeSchema } from '../notices/schemas/notice.schema.js';
 import {
   OnlineClass,
   OnlineClassSchema,
@@ -17,6 +18,7 @@ import {
   SettingsSchema,
 } from '../settings/schemas/settings.schema.js';
 import { Student, StudentSchema } from '../students/schemas/student.schema.js';
+import { User, UserSchema } from '../users/schemas/user.schema.js';
 import { NotificationsController } from './notifications.controller.js';
 import { NotificationsService } from './notifications.service.js';
 import {
@@ -33,6 +35,8 @@ import {
       { name: CourseModule.name, schema: CourseModuleSchema },
       { name: Transaction.name, schema: TransactionSchema },
       { name: Settings.name, schema: SettingsSchema },
+      { name: Notice.name, schema: NoticeSchema },
+      { name: User.name, schema: UserSchema },
     ]),
   ],
   controllers: [NotificationsController],
