@@ -48,6 +48,7 @@ export interface AuthUserView {
   role: Role;
   isActive: boolean;
   lastLoginAt: Date | null;
+  teacherId?: string | null;
 }
 
 export interface AuthTokenResponse {
@@ -379,6 +380,7 @@ export class AuthService implements OnModuleInit {
       role: user.role,
       isActive: user.isActive,
       lastLoginAt: user.lastLoginAt ?? null,
+      teacherId: user.teacherId ?? null,
     };
   }
 
