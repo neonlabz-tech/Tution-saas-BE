@@ -159,6 +159,23 @@ describe('AuthService', () => {
       ).rejects.toThrow(ForbiddenException);
     });
 
+    it('rejects Role.STUDENT accounts on staff/admin login', async () => {
+      const passwordHash = await bcrypt.hash('Student@123', 4);
+      userModel.findOne.mockReturnValue(
+        mockChain({
+          id: 'USR-010',
+          email: 'student@brightfuture.lk',
+          passwordHash,
+          role: Role.STUDENT,
+          isActive: true,
+        }),
+      );
+
+      await expect(
+        service.login({ email: 'student@brightfuture.lk', password: 'Student@123' }),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
     it('locks out and returns 429 after 5 failed login attempts', async () => {
       const passwordHash = await bcrypt.hash('Admin@123', 4);
       userModel.findOne.mockReturnValue(
