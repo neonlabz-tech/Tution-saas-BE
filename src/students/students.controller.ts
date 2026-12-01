@@ -19,6 +19,10 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import {
+  type AuthenticatedUser,
+  CurrentUser,
+} from '../decorators/current-user.decorator.js';
 import { AllowedRoles } from '../decorators/roles.decorator.js';
 import { Public } from '../decorators/public.decorator.js';
 import { Role } from '../enums/role.enum.js';
@@ -47,9 +51,10 @@ export class StudentsController {
   constructor(private readonly studentsService: StudentsService) {}
 
   @Get()
-  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN)
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER)
   @ApiOperation({
-    summary: 'List students with filtering, pagination, and fee summaries',
+    summary:
+      'List students with filtering, pagination, and fee summaries (teachers see privacy-safe roster for their assigned modules only)',
   })
   @ApiQuery({ name: 'q', required: false, description: 'Search name, ID, or email' })
   @ApiQuery({ name: 'batch', required: false })
@@ -78,8 +83,13 @@ export class StudentsController {
   })
   @ApiQuery({ name: 'sortOrder', required: false, enum: ['asc', 'desc'] })
   @ApiResponse({ status: 200, description: 'Paginated students retrieved' })
-  findAll(@Query({ schema: studentQuerySchema }) query: StudentQueryDto) {
-    return this.studentsService.findAll(query);
+  findAll(
+    @Query({ schema: studentQuerySchema }) query: StudentQueryDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return user
+      ? this.studentsService.findAll(query, user)
+      : this.studentsService.findAll(query);
   }
 
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)

@@ -14,6 +14,7 @@ import {
   AttendanceRecord,
   type AttendanceRecordDocument,
 } from '../attendance/schemas/attendance.schema.js';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
 import { Role } from '../enums/role.enum.js';
 import { AttendanceStatus, TxType } from '../enums/status.enum.js';
 import {
@@ -53,6 +54,17 @@ export interface PopulatedStudentModule {
   code: string;
   name: string;
   fee: number;
+}
+
+export interface TeacherStudentListItem {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  batch: string;
+  moduleIds: string[];
+  status: StudentStatus;
+  enrollmentDate: string;
 }
 
 export interface StudentListItem {
@@ -140,7 +152,11 @@ export class StudentsService {
     private readonly mailService: MailService,
   ) {}
 
-  async findAll(query: StudentQueryDto) {
+  async findAll(query: StudentQueryDto, user?: AuthenticatedUser) {
+    if (user?.role === Role.TEACHER) {
+      return this.findAllForTeacher(query, user);
+    }
+
     const filter: Record<string, unknown> = {};
 
     if (query.q) {
@@ -984,6 +1000,151 @@ export class StudentsService {
       message: 'Student verified and activated successfully',
       student: enriched,
     };
+  }
+
+  private async findAllForTeacher(
+    query: StudentQueryDto,
+    user: AuthenticatedUser,
+  ): Promise<{
+    items: TeacherStudentListItem[];
+    pagination: { total: number; page: number; limit: number; totalPages: number };
+    summary: { total: number; filteredTotal: number; activeCount: number };
+  }> {
+    const { page, limit, sortBy, sortOrder } = query;
+    const emptyResult = {
+      items: [],
+      pagination: { total: 0, page, limit, totalPages: 1 },
+      summary: { total: 0, filteredTotal: 0, activeCount: 0 },
+    };
+
+    const assignedModuleIds = await this.resolveTeacherAssignedModuleIds(user);
+    if (assignedModuleIds.length === 0) {
+      return emptyResult;
+    }
+
+    if (query.moduleId && !assignedModuleIds.includes(query.moduleId)) {
+      return emptyResult;
+    }
+
+    const baseScope: Record<string, unknown> = {
+      moduleIds: { $in: assignedModuleIds },
+    };
+    const filter: Record<string, unknown> = {
+      moduleIds: query.moduleId ? query.moduleId : { $in: assignedModuleIds },
+    };
+
+    if (query.q) {
+      const regex = new RegExp(this.escapeRegex(query.q), 'i');
+      filter.$or = [{ fullName: regex }, { id: regex }, { email: regex }];
+    }
+
+    if (query.batch) {
+      filter.batch = query.batch;
+    }
+
+    if (query.status) {
+      filter.status = query.status;
+    }
+
+    const safeSortBy =
+      sortBy === 'feeTotal' || sortBy === 'paidTotal' || sortBy === 'outstanding'
+        ? 'fullName'
+        : sortBy;
+    const sortDirection = sortOrder === 'asc' ? 1 : -1;
+
+    const [totalAll, activeCount, filteredTotal, students] = await Promise.all([
+      this.studentModel.countDocuments(baseScope),
+      this.studentModel.countDocuments({ ...baseScope, status: 'active' }),
+      this.studentModel.countDocuments(filter),
+      this.studentModel
+        .find(filter)
+        .select('id fullName email phone batch moduleIds status enrollmentDate')
+        .sort({ [safeSortBy]: sortDirection })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean<
+          Array<
+            Pick<
+              Student,
+              | 'id'
+              | 'fullName'
+              | 'email'
+              | 'phone'
+              | 'batch'
+              | 'moduleIds'
+              | 'status'
+              | 'enrollmentDate'
+            >
+          >
+        >(),
+    ]);
+
+    const items: TeacherStudentListItem[] = students.map((s) => ({
+      id: s.id,
+      fullName: s.fullName,
+      email: s.email,
+      phone: s.phone,
+      batch: s.batch,
+      moduleIds: s.moduleIds ?? [],
+      status: s.status,
+      enrollmentDate: s.enrollmentDate,
+    }));
+
+    return {
+      items,
+      pagination: {
+        total: filteredTotal,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(filteredTotal / limit)),
+      },
+      summary: {
+        total: totalAll,
+        filteredTotal,
+        activeCount,
+      },
+    };
+  }
+
+  private async resolveTeacherAssignedModuleIds(
+    user: AuthenticatedUser,
+  ): Promise<string[]> {
+    const userDoc = await this.userModel
+      .findOne({ id: user.sub })
+      .select('id teacherId email')
+      .lean<Pick<User, 'id' | 'teacherId' | 'email'>>()
+      .exec();
+
+    const lookupEmail = (userDoc?.email || user.email || '').trim().toLowerCase();
+    const teacherFilter = userDoc?.teacherId
+      ? { id: userDoc.teacherId }
+      : lookupEmail
+        ? { email: lookupEmail }
+        : null;
+
+    const teacherDoc = teacherFilter
+      ? await this.teacherModel
+          .findOne(teacherFilter)
+          .select('id moduleIds')
+          .lean<Pick<Teacher, 'id' | 'moduleIds'>>()
+          .exec()
+      : null;
+
+    const resolvedTeacherId = userDoc?.teacherId ?? teacherDoc?.id ?? '';
+    const assignedModules = resolvedTeacherId
+      ? await this.moduleModel
+          .find({ teacherId: resolvedTeacherId })
+          .select('id')
+          .lean<Array<Pick<CourseModule, 'id'>>>()
+          .exec()
+      : [];
+
+    const merged = new Set<string>([
+      ...(teacherDoc?.moduleIds ?? []),
+      ...assignedModules.map((m) => m.id),
+    ]);
+
+    return Array.from(merged).filter(Boolean);
   }
 
   private async generateNextStudentUserId(): Promise<string> {
