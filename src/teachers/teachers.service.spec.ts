@@ -379,7 +379,75 @@ describe('TeachersService', () => {
           status: TeacherStatus.ACTIVE,
         }),
       );
+      expect(userModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          role: 'teacher',
+          teacherId: 'TCH-001',
+          mustChangePassword: true,
+        }),
+      );
       expect(res.assignedModules).toEqual([]);
+    });
+
+    it('auto-generates random password when omitted and uses custom password when provided', async () => {
+      teacherModel.findOne.mockReturnValue(mockQuery(null));
+      teacherModel.find.mockReturnValue(mockQuery([]));
+      const createdTeacher: Teacher = {
+        id: 'TCH-001',
+        fullName: 'Mr. Kamal Silva',
+        email: 'kamal.t@eduflow.lk',
+        phone: '0771234512',
+        qualification: '',
+        specialization: '',
+        batches: [],
+        moduleIds: [],
+        joiningDate: '2026-11-11',
+        status: TeacherStatus.ACTIVE,
+      };
+      teacherModel.create.mockResolvedValue({
+        ...createdTeacher,
+        toObject: () => createdTeacher,
+      });
+      moduleModel.find.mockReturnValue(mockQuery([]));
+      onlineClassModel.find.mockReturnValue(mockQuery([]));
+
+      await service.create({
+        fullName: 'Mr. Kamal Silva',
+        email: 'kamal.t@eduflow.lk',
+        phone: '0771234512',
+        joiningDate: '2026-11-11',
+      });
+
+      const firstTeacherCall = teacherModel.create.mock.calls[0][0];
+      expect(typeof firstTeacherCall.password).toBe('string');
+      expect(firstTeacherCall.password).not.toBe('Teacher@123');
+      expect(userModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          passwordHash: firstTeacherCall.password,
+          mustChangePassword: true,
+        }),
+      );
+
+      teacherModel.create.mockClear();
+      userModel.create.mockClear();
+
+      await service.create({
+        fullName: 'Ms. Dilani Perera',
+        email: 'dilani.t@eduflow.lk',
+        phone: '0771234513',
+        joiningDate: '2026-11-11',
+        password: 'CustomPass@99',
+      });
+
+      const secondTeacherCall = teacherModel.create.mock.calls[0][0];
+      expect(typeof secondTeacherCall.password).toBe('string');
+      expect(secondTeacherCall.password).not.toBe('CustomPass@99');
+      expect(userModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          passwordHash: secondTeacherCall.password,
+          mustChangePassword: true,
+        }),
+      );
     });
 
     it('throws ConflictException when email already exists', async () => {

@@ -256,6 +256,43 @@ describe('ModulesService', () => {
       );
     });
 
+    it('creates a module when optional description and duration are omitted', async () => {
+      moduleModel.findOne.mockReturnValue(createChainableQuery(null));
+      moduleModel.exists.mockResolvedValue(false);
+
+      const minimalDoc = {
+        ...sampleModuleDoc,
+        id: 'mod_min123',
+        code: 'BIO-101',
+        name: 'Biology',
+        description: '',
+        duration: '',
+        teacherId: null,
+      };
+      moduleModel.create.mockResolvedValue([minimalDoc]);
+
+      const result = await service.create({
+        code: 'bio-101',
+        name: 'Biology',
+        description: '',
+        fee: 45000,
+        duration: '',
+        teacherId: null,
+        batches: ['2025-A Morning'],
+        status: ModuleStatus.ACTIVE,
+      });
+
+      expect(moduleModel.create).toHaveBeenCalledWith([
+        expect.objectContaining({
+          code: 'BIO-101',
+          description: '',
+          duration: '',
+        }),
+      ]);
+      expect(result.description).toBe('');
+      expect(result.duration).toBe('');
+    });
+
     it('throws ConflictException if module code already exists', async () => {
       moduleModel.findOne.mockReturnValue(createChainableQuery(sampleModuleDoc));
 
