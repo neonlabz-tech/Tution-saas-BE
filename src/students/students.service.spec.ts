@@ -6,6 +6,7 @@ import {
 import { Types } from 'mongoose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { StudentRegisteredEvent } from './events/student-registered.event.js';
+import { Role } from '../enums/role.enum.js';
 import { StudentsService } from './students.service.js';
 
 function createChainableQuery<T>(result: T) {
@@ -640,6 +641,98 @@ describe('StudentsService', () => {
       await expect(service.rotateQr('STU-2026-404')).rejects.toThrow(
         NotFoundException,
       );
+    });
+  });
+
+  describe('findAll for teacher role', () => {
+    const teacherUser = {
+      sub: 'USR-TCH-1',
+      email: 'kaja@eduflow.lk',
+      fullName: 'Kajaluxmy',
+      role: Role.TEACHER,
+    };
+
+    it('scopes students to teacher assigned modules and strips sensitive fields', async () => {
+      userModel.findOne.mockReturnValue(
+        createChainableQuery({ id: 'USR-TCH-1', teacherId: 'TCH-001', email: 'kaja@eduflow.lk' }),
+      );
+      teacherModel.findOne.mockReturnValue(
+        createChainableQuery({ id: 'TCH-001', moduleIds: ['mod_mth'] }),
+      );
+      moduleModel.find.mockReturnValue(
+        createChainableQuery([{ id: 'mod_phy' }]),
+      );
+      studentModel.countDocuments.mockResolvedValue(1);
+      studentModel.find.mockReturnValue(createChainableQuery([sampleStudent]));
+
+      const result = await service.findAll(
+        { page: 1, limit: 10, sortBy: 'feeTotal', sortOrder: 'asc' },
+        teacherUser,
+      );
+
+      expect(studentModel.find).toHaveBeenCalledWith({
+        moduleIds: { $in: ['mod_mth', 'mod_phy'] },
+      });
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0]).toEqual({
+        id: 'STU-2026-001',
+        fullName: 'Nimal Perera',
+        email: 'nimal.perera@mail.lk',
+        phone: '0771234567',
+        batch: '2025-A Morning',
+        moduleIds: ['mod_mth', 'mod_phy'],
+        status: 'active',
+        enrollmentDate: '2026-11-11',
+      });
+      expect('guardianName' in result.items[0]).toBe(false);
+      expect('guardianPhone' in result.items[0]).toBe(false);
+      expect('address' in result.items[0]).toBe(false);
+      expect('dob' in result.items[0]).toBe(false);
+      expect('feeTotal' in result.items[0]).toBe(false);
+      expect('paidTotal' in result.items[0]).toBe(false);
+      expect('outstanding' in result.items[0]).toBe(false);
+    });
+
+    it('returns empty list when teacher filters by an unassigned moduleId', async () => {
+      userModel.findOne.mockReturnValue(
+        createChainableQuery({ id: 'USR-TCH-1', teacherId: 'TCH-001', email: 'kaja@eduflow.lk' }),
+      );
+      teacherModel.findOne.mockReturnValue(
+        createChainableQuery({ id: 'TCH-001', moduleIds: ['mod_mth'] }),
+      );
+      moduleModel.find.mockReturnValue(createChainableQuery([]));
+
+      const result = await service.findAll(
+        { page: 1, limit: 10, sortBy: 'fullName', sortOrder: 'asc', moduleId: 'mod_unassigned' },
+        teacherUser,
+      );
+
+      expect(result.items).toEqual([]);
+      expect(result.pagination.total).toBe(0);
+      expect(studentModel.find).not.toHaveBeenCalled();
+    });
+
+    it('resolves teacher by email when user.teacherId is missing', async () => {
+      userModel.findOne.mockReturnValue(createChainableQuery(null));
+      teacherModel.findOne.mockReturnValue(
+        createChainableQuery({ id: 'TCH-002', moduleIds: [] }),
+      );
+      moduleModel.find.mockReturnValue(
+        createChainableQuery([{ id: 'mod_bio' }]),
+      );
+      studentModel.countDocuments.mockResolvedValue(0);
+      studentModel.find.mockReturnValue(createChainableQuery([]));
+
+      await service.findAll(
+        { page: 1, limit: 10, sortBy: 'createdAt', sortOrder: 'desc' },
+        teacherUser,
+      );
+
+      expect(teacherModel.findOne).toHaveBeenCalledWith({ email: 'kaja@eduflow.lk' });
+      expect(moduleModel.find).toHaveBeenCalledWith({ teacherId: 'TCH-002' });
+      expect(studentModel.find).toHaveBeenCalledWith({
+        moduleIds: { $in: ['mod_bio'] },
+      });
     });
   });
 });
