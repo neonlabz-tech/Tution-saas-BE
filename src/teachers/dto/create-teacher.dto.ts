@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import {
   IsArray,
   IsEmail,
@@ -42,9 +43,13 @@ export class CreateTeacherDto {
   })
   joiningDate: string;
 
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
   @IsString()
   @MinLength(8, { message: 'Password must be at least 8 characters' })
-  password: string;
+  password?: string;
 
   @IsOptional()
   @IsEnum(TeacherStatus)

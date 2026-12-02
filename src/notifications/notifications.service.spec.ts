@@ -329,4 +329,105 @@ describe('NotificationsService', () => {
     expect(verificationNotifs).toHaveLength(1);
     expect(verificationNotifs[0].id).toBe('notif_stu_reg_STU-2026-031');
   });
+
+  it('delivers persisted teacher notice notifications to matching student and admin', async () => {
+    studentModel.findOne = vi.fn().mockReturnValue(
+      mockChain({
+        id: 'STU-TEST-1',
+        email: 'student.test@example.com',
+        batch: 'Batch A',
+        moduleIds: [],
+      }),
+    );
+    notificationModel.find
+      .mockReturnValueOnce(
+        mockChain([
+          {
+            id: 'notif_ntc_NTC-025_batch-a',
+            type: 'notice',
+            title: 'Exam Marks Released',
+            subtitle: 'Teacher Notice (Teacher One) · Batch A',
+            link: '/student',
+            read: false,
+            recipientId: null,
+            targetRoles: [Role.STUDENT],
+            targetBatch: 'Batch A',
+            metadata: {
+              noticeId: 'NTC-025',
+              audience: 'student',
+              attachment: { fileName: 'marks.xlsx', size: 2048, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(mockChain([]));
+    onlineClassModel.find.mockReturnValue(mockChain([]));
+    transactionModel.find.mockReturnValue(mockChain([]));
+
+    const studentRes = await service.getNotifications({
+      sub: 'STU-USR-1',
+      email: 'student.test@example.com',
+      fullName: 'Student One',
+      role: Role.STUDENT,
+    });
+
+    expect(studentRes.items).toHaveLength(1);
+    expect(studentRes.items[0]).toMatchObject({
+      id: 'notif_ntc_NTC-025_batch-a',
+      type: 'notice',
+      title: 'Exam Marks Released',
+      read: false,
+      metadata: expect.objectContaining({
+        noticeId: 'NTC-025',
+        attachment: expect.objectContaining({ fileName: 'marks.xlsx' }),
+      }),
+    });
+
+    notificationModel.find.mockReturnValue(
+      mockChain([
+        {
+          id: 'notif_ntc_NTC-025_batch-a',
+          type: 'notice',
+          title: 'Exam Marks Released',
+          link: '/student',
+          read: false,
+          recipientId: null,
+          targetRoles: [Role.STUDENT],
+        },
+        {
+          id: 'notif_ntc_admin_NTC-025',
+          type: 'notice',
+          title: 'Teacher notice: Exam Marks Released',
+          subtitle: 'Teacher One · Batch A',
+          link: '/dashboard/notices',
+          read: false,
+          recipientId: null,
+          targetRoles: [Role.ADMIN, Role.SUPER_ADMIN],
+          metadata: {
+            noticeId: 'NTC-025',
+            audience: 'admin',
+            attachment: { fileName: 'marks.xlsx', size: 2048, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+          },
+        },
+      ]),
+    );
+    onlineClassModel.find.mockReturnValue(mockChain([]));
+    studentModel.find.mockReturnValue(mockChain([]));
+    moduleModel.find.mockReturnValue(mockChain([]));
+    transactionModel.find.mockReturnValue(mockChain([]));
+    settingsModel.findOne.mockReturnValue(mockChain(null));
+
+    const adminRes = await service.getNotifications();
+    expect(adminRes.items).toHaveLength(1);
+    expect(adminRes.items[0]).toMatchObject({
+      id: 'notif_ntc_admin_NTC-025',
+      type: 'notice',
+      title: 'Teacher notice: Exam Marks Released',
+      link: '/dashboard/notices',
+      metadata: expect.objectContaining({
+        noticeId: 'NTC-025',
+        attachment: expect.objectContaining({ fileName: 'marks.xlsx' }),
+      }),
+    });
+  });
 });

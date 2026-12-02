@@ -14,14 +14,16 @@ export const createModuleSchema = z.object({
   description: z
     .string()
     .trim()
-    .min(10, 'Description must be at least 10 characters'),
+    .optional()
+    .default(''),
   fee: z
     .number({ message: 'Fee must be a valid number' })
     .min(1000, 'Fee must be at least LKR 1,000'),
   duration: z
     .string()
     .trim()
-    .min(2, 'Duration must be at least 2 characters'),
+    .optional()
+    .default(''),
   teacherId: z.preprocess(
     (val) =>
       !val || (typeof val === 'string' && val.trim() === '') ? null : val,

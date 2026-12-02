@@ -39,6 +39,18 @@ export interface NotificationItem {
   read: boolean;
   persisted: boolean;
   createdAt?: string | Date;
+  metadata?: Record<string, any>;
+}
+
+function noticeAttachmentMeta(
+  n: Pick<Notice, 'attachment' | 'attachmentExpired'>,
+): { fileName: string; size: number; mimeType: string } | null {
+  if (!n.attachment || n.attachmentExpired) return null;
+  return {
+    fileName: n.attachment.fileName,
+    size: n.attachment.size,
+    mimeType: n.attachment.mimeType,
+  };
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -199,7 +211,7 @@ export class NotificationsService {
                 ],
               })
               .sort({ publishDate: -1, createdAt: -1 })
-              .limit(15)
+              .limit(50)
               .lean<Notice[]>()
               .exec()
           : Promise.resolve([]),
@@ -234,28 +246,65 @@ export class NotificationsService {
       else readIds.add(r.id);
     }
 
-    const items: NotificationItem[] = persistedDocs.map((n) => ({
-      id: n.id,
-      type: n.type,
-      title: n.title,
-      subtitle: n.subtitle,
-      link: n.link && n.link.startsWith('/student') ? n.link : '/student',
-      read: Boolean(n.read || readIds.has(n.id)),
-      persisted: Boolean(n.recipientId && targetIds.includes(n.recipientId)),
-      createdAt: (n as any).createdAt ?? new Date(),
-    }));
+    const noticeById = new Map(notices.map((n) => [n.id, n]));
+    const persistedNoticeIds = new Set<string>();
 
-    for (const n of notices) {
+    const items: NotificationItem[] = persistedDocs
+      .filter((n) => {
+        if (n.type === 'notice' && n.metadata?.noticeId) {
+          const nid = String(n.metadata.noticeId);
+          if (this.noticeModel && !noticeById.has(nid)) {
+            return false;
+          }
+          persistedNoticeIds.add(nid);
+        }
+        return true;
+      })
+      .map((n) => {
+        let metadata = n.metadata;
+        if (n.type === 'notice' && metadata?.noticeId) {
+          const liveNotice = noticeById.get(String(metadata.noticeId));
+          if (liveNotice) {
+            const attachment = noticeAttachmentMeta(liveNotice);
+            metadata = {
+              ...metadata,
+              hasAttachment: Boolean(attachment),
+              attachment,
+            };
+          }
+        }
+        return {
+          id: n.id,
+          type: n.type,
+          title: n.title,
+          subtitle: n.subtitle,
+          link: n.link && n.link.startsWith('/student') ? n.link : '/student',
+          read: Boolean(n.read || readIds.has(n.id)),
+          persisted: Boolean(n.recipientId && targetIds.includes(n.recipientId)),
+          createdAt: (n as any).createdAt ?? new Date(),
+          ...(metadata ? { metadata } : {}),
+        };
+      });
+
+    for (const n of notices.slice(0, 15)) {
+      if (persistedNoticeIds.has(n.id)) continue;
       const itemId = `ntc_${n.id}`;
+      const prefix = n.createdByRole === Role.TEACHER ? 'Teacher Notice' : 'Notice';
+      const attachment = noticeAttachmentMeta(n);
       items.push({
         id: itemId,
         type: 'notice',
         title: n.title,
-        subtitle: `Notice · ${n.batches?.length ? n.batches.join(', ') : 'All batches'}`,
+        subtitle: `${prefix} · ${n.batches?.length ? n.batches.join(', ') : 'All batches'}`,
         link: '/student',
         read: readIds.has(itemId),
         persisted: false,
         createdAt: (n as any).createdAt ? new Date((n as any).createdAt) : new Date(n.publishDate),
+        metadata: {
+          noticeId: n.id,
+          hasAttachment: Boolean(attachment),
+          attachment,
+        },
       });
     }
 
@@ -364,17 +413,53 @@ export class NotificationsService {
       persisted.filter((n) => n.read).map((n) => n.id),
     );
 
-    const items: NotificationItem[] = persisted
-      .filter((n) => {
-        if (n.isReceipt) return false;
-        const isStudentOnly =
-          (Array.isArray(n.targetRoles) &&
-            n.targetRoles.length === 1 &&
-            n.targetRoles[0] === Role.STUDENT) ||
-          (typeof n.recipientId === 'string' && n.recipientId.startsWith('STU-'));
-        return !isStudentOnly;
-      })
-      .map((n) => ({
+    const adminPersisted = persisted.filter((n) => {
+      if (n.isReceipt) return false;
+      const isStudentOnly =
+        (Array.isArray(n.targetRoles) &&
+          n.targetRoles.length === 1 &&
+          n.targetRoles[0] === Role.STUDENT) ||
+        (typeof n.recipientId === 'string' && n.recipientId.startsWith('STU-'));
+      return !isStudentOnly;
+    });
+
+    const noticeIdsForAdmin = Array.from(
+      new Set(
+        adminPersisted
+          .map((n) =>
+            n.type === 'notice' && n.metadata?.noticeId
+              ? String(n.metadata.noticeId)
+              : null,
+          )
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const adminNoticeById = new Map<string, Pick<Notice, 'id' | 'attachment' | 'attachmentExpired'>>();
+    if (this.noticeModel && noticeIdsForAdmin.length > 0) {
+      const liveNoticeDocs = await this.noticeModel
+        .find({ id: { $in: noticeIdsForAdmin } })
+        .select('id attachment attachmentExpired')
+        .lean<Pick<Notice, 'id' | 'attachment' | 'attachmentExpired'>[]>()
+        .exec();
+      for (const ln of liveNoticeDocs) {
+        adminNoticeById.set(ln.id, ln);
+      }
+    }
+
+    const items: NotificationItem[] = adminPersisted.map((n) => {
+      let metadata = n.metadata;
+      if (n.type === 'notice' && metadata?.noticeId && adminNoticeById.size > 0) {
+        const liveNotice = adminNoticeById.get(String(metadata.noticeId));
+        if (liveNotice) {
+          const attachment = noticeAttachmentMeta(liveNotice);
+          metadata = {
+            ...metadata,
+            hasAttachment: Boolean(attachment),
+            attachment,
+          };
+        }
+      }
+      return {
         id: n.id,
         type: n.type,
         title: n.title,
@@ -383,7 +468,9 @@ export class NotificationsService {
         read: n.read,
         persisted: true,
         createdAt: (n as any).createdAt ?? new Date(),
-      }));
+        ...(metadata ? { metadata } : {}),
+      };
+    });
 
     // No notice alerts for admins: they create notices themselves.
     // Student-facing notice notifications come with the student portal.
@@ -564,6 +651,7 @@ export class NotificationsService {
       link: created.link,
       read: created.read,
       persisted: true,
+      ...(created.metadata ? { metadata: created.metadata } : {}),
     };
   }
 
@@ -686,9 +774,16 @@ export class NotificationsService {
       return { updatedCount: 0 };
     }
 
-    const res = await this.notificationModel
-      .updateMany({ read: false }, { $set: { read: true } })
-      .exec();
+    const persistedUnreadIds = unreadItems
+      .filter((i) => i.persisted)
+      .map((i) => i.id);
+    let modifiedCount = 0;
+    if (persistedUnreadIds.length > 0) {
+      const res = await this.notificationModel
+        .updateMany({ id: { $in: persistedUnreadIds } }, { $set: { read: true } })
+        .exec();
+      modifiedCount = res.modifiedCount ?? 0;
+    }
 
     const dynamicUnread = unreadItems.filter((i) => !i.persisted);
     if (dynamicUnread.length > 0) {
@@ -716,7 +811,7 @@ export class NotificationsService {
       );
     }
 
-    return { updatedCount: (res.modifiedCount ?? 0) + dynamicUnread.length };
+    return { updatedCount: modifiedCount + dynamicUnread.length };
   }
 
   async remove(id: string): Promise<{ deleted: true; id: string }> {

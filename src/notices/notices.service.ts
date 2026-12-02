@@ -1,20 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ForbiddenException,
   GoneException,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   type OnModuleInit,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Model, QueryFilter, Types } from 'mongoose';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
+import { Role } from '../enums/role.enum.js';
 import {
   NoticePriority,
   NoticeState,
   NoticeStatus,
 } from '../enums/status.enum.js';
+import {
+  Notification,
+  type NotificationDocument,
+} from '../notifications/schemas/notification.schema.js';
 import {
   Counter,
   type CounterDocument,
@@ -48,6 +56,8 @@ export interface NoticeView {
   priority: NoticePriority;
   status: NoticeStatus;
   state: NoticeState;
+  createdById?: string | null;
+  createdByRole?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -62,6 +72,12 @@ export interface UploadedNoticeFile {
 export interface AttachmentDownloadResult {
   url: string;
   fileName: string;
+}
+
+export interface AttachmentStreamResult {
+  buffer: Buffer;
+  fileName: string;
+  mimeType: string;
 }
 
 /**
@@ -203,6 +219,9 @@ export class NoticesService implements OnModuleInit {
     @InjectModel(Counter.name)
     private readonly counterModel: Model<CounterDocument>,
     private readonly r2Storage: R2StorageService,
+    @Optional()
+    @InjectModel(Notification.name)
+    private readonly notificationModel?: Model<NotificationDocument>,
   ) {}
 
   /**
@@ -310,12 +329,20 @@ export class NoticesService implements OnModuleInit {
     return this.toView(doc, now);
   }
 
-  async create(dto: CreateNoticeDto): Promise<NoticeView> {
+  async create(
+    dto: CreateNoticeDto,
+    user?: AuthenticatedUser,
+  ): Promise<NoticeView> {
     const now = new Date();
     const today = todayISO(now);
     this.validateDates(dto.publishDate, dto.expiryDate);
     if (dto.publishDate < today) {
       throw new BadRequestException('Publish date cannot be in the past');
+    }
+    if (user?.role === Role.TEACHER && dto.allBatches) {
+      throw new ForbiddenException(
+        'Teachers can only publish notices to specific batches',
+      );
     }
     const expiryTime = this.normalizeExpiryTime(dto.expiryTime);
     const expiresAt = this.resolveExpiresAtInput(
@@ -339,15 +366,40 @@ export class NoticesService implements OnModuleInit {
       attachmentExpired: false,
       priority: dto.priority ?? NoticePriority.MEDIUM,
       status: dto.status ?? NoticeStatus.PUBLISHED,
+      createdById: user?.sub ?? null,
+      createdByRole: user?.role ?? null,
     });
 
-    return this.toView(created.toObject() as LeanNotice, now);
+    const savedObj = created.toObject() as LeanNotice;
+    await this.syncStudentNoticeNotifications(savedObj, user);
+    return this.toView(savedObj, now);
   }
 
-  async update(id: string, dto: UpdateNoticeDto): Promise<NoticeView> {
+  private assertCanManageNotice(
+    doc: Pick<Notice, 'createdById'>,
+    user?: AuthenticatedUser,
+  ): void {
+    if (user?.role === Role.TEACHER && doc.createdById !== user.sub) {
+      throw new ForbiddenException(
+        'You can only modify notices that you created',
+      );
+    }
+  }
+
+  async update(
+    id: string,
+    dto: UpdateNoticeDto,
+    user?: AuthenticatedUser,
+  ): Promise<NoticeView> {
     const existing = await this.noticeModel.findOne({ id }).exec();
     if (!existing) {
       throw new NotFoundException(`Notice with ID "${id}" not found`);
+    }
+    this.assertCanManageNotice(existing, user);
+    if (user?.role === Role.TEACHER && dto.allBatches) {
+      throw new ForbiddenException(
+        'Teachers can only target specific batches',
+      );
     }
 
     const now = new Date();
@@ -396,29 +448,38 @@ export class NoticesService implements OnModuleInit {
     existing.expiresAt = expiresAt;
 
     const saved = await existing.save();
-    return this.toView(saved.toObject() as LeanNotice, now);
+    const savedObj = saved.toObject() as LeanNotice;
+    await this.syncStudentNoticeNotifications(savedObj, user);
+    return this.toView(savedObj, now);
   }
 
-  async delete(id: string): Promise<{ deleted: true; id: string }> {
+  async delete(
+    id: string,
+    user?: AuthenticatedUser,
+  ): Promise<{ deleted: true; id: string }> {
     const existing = await this.noticeModel.findOne({ id }).lean<LeanNotice>().exec();
     if (!existing) {
       throw new NotFoundException(`Notice with ID "${id}" not found`);
     }
+    this.assertCanManageNotice(existing, user);
     if (existing.attachment?.key) {
       await this.r2Storage.deleteObject(existing.attachment.key);
     }
     await this.noticeModel.deleteOne({ id }).exec();
+    await this.deleteNoticeNotifications(id);
     return { deleted: true, id };
   }
 
   async uploadAttachment(
     id: string,
     file: UploadedNoticeFile,
+    user?: AuthenticatedUser,
   ): Promise<NoticeView> {
     const existing = await this.noticeModel.findOne({ id }).exec();
     if (!existing) {
       throw new NotFoundException(`Notice with ID "${id}" not found`);
     }
+    this.assertCanManageNotice(existing, user);
 
     const now = new Date();
     const effectiveExpiresAt = resolveEffectiveExpiresAt(existing);
@@ -435,26 +496,38 @@ export class NoticesService implements OnModuleInit {
     const sanitizedName =
       file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_') || 'attachment';
     const key = `notices/${existing.id}/${randomUUID()}-${sanitizedName}`;
+    const resolvedMime =
+      file.mimetype && file.mimetype !== 'application/octet-stream'
+        ? file.mimetype
+        : /\.xlsx$/i.test(file.originalname)
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : /\.xls$/i.test(file.originalname)
+            ? 'application/vnd.ms-excel'
+            : /\.csv$/i.test(file.originalname)
+              ? 'text/csv'
+              : 'application/octet-stream';
 
-    await this.r2Storage.uploadObject(key, file.buffer, file.mimetype);
+    await this.r2Storage.uploadObject(key, file.buffer, resolvedMime);
 
     existing.attachment = {
       key,
       fileName: file.originalname,
-      mimeType: file.mimetype,
+      mimeType: resolvedMime,
       size: file.size,
       uploadedAt: now,
     };
     existing.attachmentExpired = false;
 
     const saved = await existing.save();
-    return this.toView(saved.toObject() as LeanNotice, now);
+    const savedObj = saved.toObject() as LeanNotice;
+    await this.syncStudentNoticeNotifications(savedObj, user);
+    return this.toView(savedObj, now);
   }
 
-  async getAttachmentDownload(
+  private async resolveActiveAttachment(
     id: string,
     options: NoticeFindOptions = {},
-  ): Promise<AttachmentDownloadResult> {
+  ): Promise<NoticeAttachment> {
     const existing = await this.noticeModel.findOne({ id }).exec();
     const now = new Date();
     const today = todayISO(now);
@@ -490,23 +563,48 @@ export class NoticesService implements OnModuleInit {
       );
     }
 
+    return existing.attachment;
+  }
+
+  async getAttachmentDownload(
+    id: string,
+    options: NoticeFindOptions = {},
+  ): Promise<AttachmentDownloadResult> {
+    const att = await this.resolveActiveAttachment(id, options);
     const url = await this.r2Storage.getPresignedDownloadUrl(
-      existing.attachment.key,
-      existing.attachment.fileName,
+      att.key,
+      att.fileName,
       60,
     );
 
     return {
       url,
-      fileName: existing.attachment.fileName,
+      fileName: att.fileName,
     };
   }
 
-  async deleteAttachment(id: string): Promise<NoticeView> {
+  async getAttachmentStream(
+    id: string,
+    options: NoticeFindOptions = {},
+  ): Promise<AttachmentStreamResult> {
+    const att = await this.resolveActiveAttachment(id, options);
+    const obj = await this.r2Storage.getObjectBuffer(att.key);
+    return {
+      buffer: obj.buffer,
+      fileName: att.fileName,
+      mimeType: att.mimeType || obj.contentType || 'application/octet-stream',
+    };
+  }
+
+  async deleteAttachment(
+    id: string,
+    user?: AuthenticatedUser,
+  ): Promise<NoticeView> {
     const existing = await this.noticeModel.findOne({ id }).exec();
     if (!existing) {
       throw new NotFoundException(`Notice with ID "${id}" not found`);
     }
+    this.assertCanManageNotice(existing, user);
 
     if (existing.attachment?.key) {
       await this.r2Storage.deleteObject(existing.attachment.key);
@@ -515,7 +613,9 @@ export class NoticesService implements OnModuleInit {
     existing.attachment = null;
     existing.attachmentExpired = false;
     const saved = await existing.save();
-    return this.toView(saved.toObject() as LeanNotice, new Date());
+    const savedObj = saved.toObject() as LeanNotice;
+    await this.syncStudentNoticeNotifications(savedObj, user);
+    return this.toView(savedObj, new Date());
   }
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -541,6 +641,7 @@ export class NoticesService implements OnModuleInit {
             { $set: { attachment: null, attachmentExpired: true } },
           )
           .exec();
+        await this.deleteNoticeNotifications(doc.id);
         cleaned += 1;
       } catch (err) {
         this.logger.warn(
@@ -648,6 +749,123 @@ export class NoticesService implements OnModuleInit {
     return parsed;
   }
 
+  private async deleteNoticeNotifications(noticeId: string): Promise<void> {
+    if (typeof this.notificationModel?.deleteMany !== 'function') return;
+    try {
+      await this.notificationModel
+        .deleteMany({ 'metadata.noticeId': noticeId })
+        .exec();
+    } catch (err) {
+      this.logger.warn(
+        `Failed to delete notifications for notice ${noticeId}: ${String(err)}`,
+      );
+    }
+  }
+
+  private async syncStudentNoticeNotifications(
+    doc: Pick<
+      Notice,
+      | 'id'
+      | 'title'
+      | 'batches'
+      | 'allBatches'
+      | 'priority'
+      | 'status'
+      | 'publishDate'
+      | 'expiryDate'
+      | 'expiryTime'
+      | 'expiresAt'
+      | 'attachment'
+      | 'attachmentExpired'
+      | 'createdById'
+      | 'createdByRole'
+    >,
+    user?: AuthenticatedUser,
+  ): Promise<void> {
+    await this.deleteNoticeNotifications(doc.id);
+    if (typeof this.notificationModel?.create !== 'function') return;
+
+    const createdByRole = doc.createdByRole ?? user?.role ?? null;
+    if (createdByRole !== Role.TEACHER) return;
+
+    const now = new Date();
+    if (computeNoticeState(doc, now) !== NoticeState.ACTIVE) return;
+
+    const batches = [...new Set((doc.batches ?? []).filter(Boolean))];
+    const targets: Array<string | undefined> =
+      doc.allBatches || batches.length === 0 ? [undefined] : batches;
+    const senderLabel = user?.fullName?.trim()
+      ? `Teacher Notice (${user.fullName.trim()})`
+      : 'Teacher Notice';
+    const attachmentMeta =
+      doc.attachment && !doc.attachmentExpired
+        ? {
+            fileName: doc.attachment.fileName,
+            size: doc.attachment.size,
+            mimeType: doc.attachment.mimeType,
+          }
+        : null;
+    const attLabel = attachmentMeta ? ' · Marks/Attachment' : '';
+    const batchSummary = batches.length > 0 ? batches.join(', ') : 'All batches';
+
+    try {
+      await Promise.all([
+        ...targets.map((targetBatch) => {
+          const suffix = targetBatch
+            ? `_${targetBatch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'batch'}`
+            : '';
+          return this.notificationModel!.create({
+            id: `notif_ntc_${doc.id}${suffix}`,
+            type: 'notice',
+            title: doc.title,
+            subtitle: `${senderLabel}${attLabel} · ${targetBatch ?? 'All batches'}`,
+            link: '/student',
+            read: false,
+            recipientId: null,
+            actorId: doc.createdById ?? user?.sub ?? undefined,
+            actorRole: Role.TEACHER,
+            targetRoles: [Role.STUDENT],
+            ...(targetBatch ? { targetBatch } : {}),
+            priority: doc.priority,
+            metadata: {
+              noticeId: doc.id,
+              audience: 'student',
+              batches,
+              allBatches: doc.allBatches,
+              hasAttachment: Boolean(attachmentMeta),
+              ...(attachmentMeta ? { attachment: attachmentMeta } : {}),
+            },
+          });
+        }),
+        this.notificationModel!.create({
+          id: `notif_ntc_admin_${doc.id}`,
+          type: 'notice',
+          title: `Teacher notice: ${doc.title}`,
+          subtitle: `${user?.fullName?.trim() || 'Teacher'}${attLabel} · ${batchSummary}`,
+          link: '/dashboard/notices',
+          read: false,
+          recipientId: null,
+          actorId: doc.createdById ?? user?.sub ?? undefined,
+          actorRole: Role.TEACHER,
+          targetRoles: [Role.ADMIN, Role.SUPER_ADMIN],
+          priority: doc.priority,
+          metadata: {
+            noticeId: doc.id,
+            audience: 'admin',
+            batches,
+            allBatches: doc.allBatches,
+            hasAttachment: Boolean(attachmentMeta),
+            ...(attachmentMeta ? { attachment: attachmentMeta } : {}),
+          },
+        }),
+      ]);
+    } catch (err) {
+      this.logger.warn(
+        `Failed to create notifications for notice ${doc.id}: ${String(err)}`,
+      );
+    }
+  }
+
   private toView(doc: LeanNotice, now: Date): NoticeView {
     const batches = doc.batches ?? [];
     const expiryTime = doc.expiryTime ?? '23:59';
@@ -666,6 +884,8 @@ export class NoticesService implements OnModuleInit {
       priority: doc.priority,
       status: doc.status,
       state: computeNoticeState(doc, now),
+      createdById: doc.createdById ?? null,
+      createdByRole: doc.createdByRole ?? null,
       createdAt: doc.createdAt,
       updatedAt: doc.updatedAt,
     };

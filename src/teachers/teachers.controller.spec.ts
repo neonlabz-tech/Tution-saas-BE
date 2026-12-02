@@ -19,10 +19,11 @@ describe('TeachersController', () => {
     service = {
       getAllTeachers: vi.fn(),
       findOne: vi.fn(),
+      findMe: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
       remove: vi.fn(),
-    };
+    } as typeof service & { findMe: ReturnType<typeof vi.fn> };
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [TeachersController],
