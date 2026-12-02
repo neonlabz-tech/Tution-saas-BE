@@ -285,6 +285,26 @@ describe('TeachersService', () => {
     });
   });
 
+  describe('findMe', () => {
+    it('resolves teacher profile by user.teacherId or email fallback', async () => {
+      userModel.findOne.mockReturnValue(mockQuery({ teacherId: null, email: 'anura.w@eduflow.lk' }));
+      teacherModel.findOne.mockReturnValue(mockQuery(sampleTeachers[0]));
+      moduleModel.find.mockReturnValue(mockQuery(sampleModules.slice(0, 2)));
+      studentModel.find.mockReturnValue(mockQuery(sampleStudents.slice(0, 2)));
+      onlineClassModel.find.mockReturnValue(mockQuery([]));
+
+      const res = await service.findMe({
+        sub: 'USR-TCH-1',
+        email: 'anura.w@eduflow.lk',
+        fullName: 'Dr. Anura Wijesekara',
+        role: 'teacher' as never,
+      });
+
+      expect(res.id).toBe('TCH-001');
+      expect(res.batches).toEqual(['2025-A Morning', '2025-B Evening']);
+    });
+  });
+
   describe('create', () => {
     it('creates teacher with auto-generated TCH-XXX id and assigns modules', async () => {
       teacherModel.findOne.mockReturnValue(mockQuery(null));

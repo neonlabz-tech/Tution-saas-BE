@@ -21,6 +21,7 @@ import { getPaginationParams } from '../common/utils/pagination.util.js';
 import { SortDirection } from '../enums/sort-direction.enum.js';
 import { ClassStatus, TeacherStatus } from '../enums/status.enum.js';
 import { Role } from '../enums/role.enum.js';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
 import {
   CourseModule,
   type CourseModuleDocument,
@@ -359,6 +360,31 @@ export class TeachersService {
       .exec();
     if (!teacher) {
       throw new NotFoundException(`Teacher with ID "${id}" not found`);
+    }
+    return this.buildTeacherProfile(teacher);
+  }
+
+  async findMe(user: AuthenticatedUser): Promise<TeacherProfileResponse> {
+    let linkedTeacherId: string | null = null;
+    if (typeof this.userModel?.findOne === 'function' && user?.sub) {
+      const userDoc = await this.userModel
+        .findOne({ id: user.sub })
+        .lean<Pick<User, 'teacherId' | 'email'>>()
+        .exec();
+      linkedTeacherId = userDoc?.teacherId ?? null;
+    }
+
+    const email = user?.email?.trim().toLowerCase();
+    const teacher =
+      (linkedTeacherId
+        ? await this.teacherModel.findOne({ id: linkedTeacherId }).lean<Teacher>().exec()
+        : null) ??
+      (email
+        ? await this.teacherModel.findOne({ email }).lean<Teacher>().exec()
+        : null);
+
+    if (!teacher) {
+      throw new NotFoundException('Teacher profile not found for your account');
     }
     return this.buildTeacherProfile(teacher);
   }

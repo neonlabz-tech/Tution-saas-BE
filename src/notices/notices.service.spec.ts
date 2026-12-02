@@ -1,16 +1,19 @@
 import {
   BadRequestException,
+  ForbiddenException,
   GoneException,
   NotFoundException,
 } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Role } from '../enums/role.enum.js';
 import {
   NoticePriority,
   NoticeState,
   NoticeStatus,
 } from '../enums/status.enum.js';
+import { Notification } from '../notifications/schemas/notification.schema.js';
 import { Counter } from '../students/schemas/counter.schema.js';
 import {
   computeNoticeState,
@@ -32,6 +35,7 @@ describe('NoticesService', () => {
   let service: NoticesService;
   let noticeModel: Record<string, ReturnType<typeof vi.fn>>;
   let counterModel: { findOneAndUpdate: ReturnType<typeof vi.fn> };
+  let notificationModel: Record<string, ReturnType<typeof vi.fn>>;
   let r2Storage: Record<string, ReturnType<typeof vi.fn>>;
 
   const sample: Notice = {
@@ -78,12 +82,17 @@ describe('NoticesService', () => {
         .fn()
         .mockResolvedValue('https://r2.example.com/signed-url'),
     };
+    notificationModel = {
+      create: vi.fn().mockResolvedValue({}),
+      deleteMany: vi.fn().mockReturnValue({ exec: vi.fn().mockResolvedValue({ deletedCount: 0 }) }),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         NoticesService,
         { provide: getModelToken(Notice.name), useValue: noticeModel },
         { provide: getModelToken(Counter.name), useValue: counterModel },
+        { provide: getModelToken(Notification.name), useValue: notificationModel },
         { provide: R2StorageService, useValue: r2Storage },
       ],
     }).compile();
@@ -474,6 +483,168 @@ describe('NoticesService', () => {
         { _id: 'mongo-id-1' },
         { $set: { attachment: null, attachmentExpired: true } },
       );
+    });
+  });
+
+  describe('teacher notices & Excel marks upload', () => {
+    const teacherUser = {
+      sub: 'USR-TCH-1',
+      email: 'teacher@eduflow.lk',
+      fullName: 'Teacher One',
+      role: Role.TEACHER,
+    };
+
+    it('records teacher creator on notice creation and forbids allBatches=true', async () => {
+      const created = await service.create(
+        { ...validDto, allBatches: false, batches: ['2025-A Morning'] },
+        teacherUser,
+      );
+
+      expect(created.createdById).toBe('USR-TCH-1');
+      expect(created.createdByRole).toBe(Role.TEACHER);
+
+      await expect(
+        service.create({ ...validDto, allBatches: true, batches: [] }, teacherUser),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('allows teacher to upload an Excel marks attachment on own notice and forbids modifying another user notice', async () => {
+      const ownNotice = {
+        ...sample,
+        createdById: 'USR-TCH-1',
+        createdByRole: Role.TEACHER,
+        expiresAt: new Date(2026, 10, 25, 23, 59, 0),
+        attachment: null,
+        save: vi.fn().mockImplementation(async function (this: Record<string, unknown>) {
+          return { toObject: () => ({ ...this }) };
+        }),
+      };
+      noticeModel.findOne.mockReturnValue({ exec: vi.fn().mockResolvedValue(ownNotice) });
+
+      const uploaded = await service.uploadAttachment(
+        'NTC-001',
+        {
+          originalname: 'term-1-marks.xlsx',
+          mimetype: 'application/octet-stream',
+          size: 4096,
+          buffer: Buffer.from('xlsx-bytes'),
+        },
+        teacherUser,
+      );
+
+      expect(r2Storage.uploadObject).toHaveBeenCalledWith(
+        expect.stringMatching(/^notices\/NTC-001\/.+-term-1-marks\.xlsx$/),
+        expect.any(Buffer),
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      expect(uploaded.attachment?.mimeType).toBe(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      expect(notificationModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetRoles: [Role.STUDENT],
+          metadata: expect.objectContaining({
+            noticeId: 'NTC-001',
+            hasAttachment: true,
+            attachment: expect.objectContaining({ fileName: 'term-1-marks.xlsx' }),
+          }),
+        }),
+      );
+      expect(notificationModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'notif_ntc_admin_NTC-001',
+          targetRoles: [Role.ADMIN, Role.SUPER_ADMIN],
+          metadata: expect.objectContaining({
+            noticeId: 'NTC-001',
+            hasAttachment: true,
+            attachment: expect.objectContaining({ fileName: 'term-1-marks.xlsx' }),
+          }),
+        }),
+      );
+
+      const adminNotice = {
+        ...sample,
+        createdById: 'USR-ADMIN-1',
+        createdByRole: Role.ADMIN,
+        expiresAt: new Date(2026, 10, 25, 23, 59, 0),
+      };
+      noticeModel.findOne.mockReturnValue({ exec: vi.fn().mockResolvedValue(adminNotice) });
+
+      await expect(
+        service.uploadAttachment(
+          'NTC-001',
+          {
+            originalname: 'marks.xlsx',
+            mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            size: 1024,
+            buffer: Buffer.from('xlsx'),
+          },
+          teacherUser,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      noticeModel.findOne.mockReturnValue(chain(adminNotice));
+      await expect(service.delete('NTC-001', teacherUser)).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('creates and cleans up student and admin notifications when a teacher publishes and deletes a notice', async () => {
+      await service.create(
+        {
+          ...validDto,
+          allBatches: false,
+          batches: ['Batch A', 'Batch B'],
+          status: NoticeStatus.PUBLISHED,
+        },
+        teacherUser,
+      );
+
+      expect(notificationModel.create).toHaveBeenCalledTimes(3);
+      expect(notificationModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'notice',
+          title: validDto.title,
+          targetRoles: [Role.STUDENT],
+          targetBatch: 'Batch A',
+          actorId: 'USR-TCH-1',
+          actorRole: Role.TEACHER,
+          metadata: expect.objectContaining({ noticeId: 'NTC-007', audience: 'student' }),
+        }),
+      );
+      expect(notificationModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetRoles: [Role.STUDENT],
+          targetBatch: 'Batch B',
+          metadata: expect.objectContaining({ noticeId: 'NTC-007', audience: 'student' }),
+        }),
+      );
+      expect(notificationModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'notif_ntc_admin_NTC-007',
+          type: 'notice',
+          title: `Teacher notice: ${validDto.title}`,
+          link: '/dashboard/notices',
+          targetRoles: [Role.ADMIN, Role.SUPER_ADMIN],
+          actorId: 'USR-TCH-1',
+          actorRole: Role.TEACHER,
+          metadata: expect.objectContaining({ noticeId: 'NTC-007', audience: 'admin' }),
+        }),
+      );
+
+      noticeModel.findOne.mockReturnValue(
+        chain({
+          ...sample,
+          id: 'NTC-007',
+          createdById: 'USR-TCH-1',
+          createdByRole: Role.TEACHER,
+        }),
+      );
+      noticeModel.deleteOne.mockReturnValue({ exec: vi.fn().mockResolvedValue({ deletedCount: 1 }) });
+      await service.delete('NTC-007', teacherUser);
+      expect(notificationModel.deleteMany).toHaveBeenCalledWith({
+        'metadata.noticeId': 'NTC-007',
+      });
     });
   });
 });
