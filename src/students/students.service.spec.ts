@@ -1,12 +1,13 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { StudentRegisteredEvent } from './events/student-registered.event.js';
 import { Role } from '../enums/role.enum.js';
+import { StudentRegisteredEvent } from './events/student-registered.event.js';
 import { StudentsService } from './students.service.js';
 
 function createChainableQuery<T>(result: T) {
@@ -641,6 +642,43 @@ describe('StudentsService', () => {
       await expect(service.rotateQr('STU-2026-404')).rejects.toThrow(
         NotFoundException,
       );
+    });
+  });
+
+  describe('student IDOR protection', () => {
+    const studentUser = {
+      sub: 'STU-USR-031',
+      email: 'new.student@mail.lk',
+      fullName: 'New Student',
+      role: Role.STUDENT,
+    };
+
+    it('throws ForbiddenException when a student requests another student profile by ID', async () => {
+      userModel.findOne.mockReturnValue(
+        createChainableQuery({ studentId: 'STU-2026-031', email: 'new.student@mail.lk' }),
+      );
+
+      await expect(service.findOne('STU-2026-001', studentUser)).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('throws ForbiddenException when a student looks up another student by code', async () => {
+      userModel.findOne.mockReturnValue(
+        createChainableQuery({ studentId: 'STU-2026-031', email: 'new.student@mail.lk' }),
+      );
+      studentModel.findOne.mockReturnValue(
+        createChainableQuery({
+          ...sampleStudent,
+          id: 'STU-2026-031',
+          ref: 'ownref1234567890',
+          email: 'new.student@mail.lk',
+        }),
+      );
+
+      await expect(
+        service.lookupByCode('STU-2026-001', studentUser),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 

@@ -3,18 +3,24 @@ import bcrypt from 'bcryptjs';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { type Connection, type Model, Types } from 'mongoose';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
+import {
+  Notification,
+  type NotificationDocument,
+} from '../notifications/schemas/notification.schema.js';
 import {
   AttendanceRecord,
   type AttendanceRecordDocument,
 } from '../attendance/schemas/attendance.schema.js';
-import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
 import { Role } from '../enums/role.enum.js';
 import { AttendanceStatus, TxType } from '../enums/status.enum.js';
 import {
@@ -150,6 +156,10 @@ export class StudentsService {
 
     private readonly eventEmitter: EventEmitter2,
     private readonly mailService: MailService,
+
+    @Optional()
+    @InjectModel(Notification.name)
+    private readonly notificationModel?: Model<NotificationDocument>,
   ) {}
 
   async findAll(query: StudentQueryDto, user?: AuthenticatedUser) {
@@ -224,7 +234,53 @@ export class StudentsService {
     };
   }
 
-  async findOne(id: string): Promise<StudentDetailResponse> {
+  private async resolveOwnStudentRecord(
+    user: AuthenticatedUser,
+  ): Promise<{ studentId: string | null; email: string }> {
+    const userDoc = await this.userModel
+      ?.findOne({
+        $or: [
+          { id: user.sub, role: Role.STUDENT },
+          { email: user.email?.toLowerCase(), role: Role.STUDENT },
+        ],
+      })
+      .select('studentId email')
+      .lean<{ studentId?: string | null; email: string }>()
+      .exec();
+
+    return {
+      studentId: userDoc?.studentId ?? null,
+      email: (userDoc?.email ?? user.email ?? '').toLowerCase(),
+    };
+  }
+
+  async findOne(
+    id: string,
+    user?: AuthenticatedUser,
+  ): Promise<StudentDetailResponse> {
+    if (user?.role === Role.STUDENT) {
+      const own = await this.resolveOwnStudentRecord(user);
+      if (!own.studentId) {
+        throw new ForbiddenException(
+          'You do not have access to this student record',
+        );
+      }
+      if (!Types.ObjectId.isValid(id) && id.toLowerCase() !== own.studentId.toLowerCase()) {
+        throw new ForbiddenException(
+          'You can only access your own student profile',
+        );
+      }
+      const student = await this.studentModel
+        .findOne(this.buildStudentIdFilter(id))
+        .lean();
+      if (!student || student.id.toLowerCase() !== own.studentId.toLowerCase()) {
+        throw new ForbiddenException(
+          'You can only access your own student profile',
+        );
+      }
+      return this.buildStudentDetail(student);
+    }
+
     const student = await this.studentModel
       .findOne(this.buildStudentIdFilter(id))
       .lean();
@@ -236,7 +292,10 @@ export class StudentsService {
     return this.buildStudentDetail(student);
   }
 
-  async lookupByCode(code: string): Promise<StudentDetailResponse> {
+  async lookupByCode(
+    code: string,
+    user?: AuthenticatedUser,
+  ): Promise<StudentDetailResponse> {
     const normalized = code
       .trim()
       .replace(/^eduflow:/i, '')
@@ -244,6 +303,34 @@ export class StudentsService {
 
     if (!normalized) {
       throw new BadRequestException('Invalid lookup code');
+    }
+
+    if (user?.role === Role.STUDENT) {
+      const own = await this.resolveOwnStudentRecord(user);
+      if (!own.studentId) {
+        throw new ForbiddenException(
+          'You do not have access to this student record',
+        );
+      }
+      const ownStudent = await this.studentModel
+        .findOne({ id: own.studentId })
+        .lean();
+      if (!ownStudent) {
+        throw new ForbiddenException(
+          'You can only look up your own student record',
+        );
+      }
+      const normLower = normalized.toLowerCase();
+      const matchesOwn =
+        normalized === ownStudent.ref ||
+        normLower === ownStudent.id.toLowerCase() ||
+        normLower === ownStudent.email.toLowerCase();
+      if (!matchesOwn) {
+        throw new ForbiddenException(
+          'You can only look up your own student record',
+        );
+      }
+      return this.buildStudentDetail(ownStudent);
     }
 
     const student = await this.studentModel
@@ -384,6 +471,23 @@ export class StudentsService {
         isSelfRegistered,
       ),
     );
+
+    if (!isSelfRegistered && createdStudent.status === 'active' && typeof this.notificationModel?.create === 'function') {
+      await this.notificationModel
+        .create({
+          id: `notif_stu_welcome_${createdStudent.id}`,
+          type: 'student',
+          title: `Welcome to the Student Portal, ${createdStudent.fullName}!`,
+          subtitle: `Your enrollment (${createdStudent.id}) in ${createdStudent.batch} is active.`,
+          link: '/student',
+          read: false,
+          recipientId: createdStudent.id,
+          targetRoles: [Role.STUDENT],
+          targetUserIds: [createdStudent.id],
+          targetBatch: createdStudent.batch,
+        })
+        .catch(() => {});
+    }
 
     const feeTotal = modules.reduce((sum, m) => sum + m.fee, 0);
 
@@ -994,6 +1098,23 @@ export class StudentsService {
       fullName: student.fullName,
       studentId: student.id,
     });
+
+    if (typeof this.notificationModel?.create === 'function') {
+      await this.notificationModel
+        .create({
+          id: `notif_stu_approved_${student.id}`,
+          type: 'student',
+          title: 'Registration Approved & Welcome!',
+          subtitle: `Your account (${student.id}) for ${student.batch} has been verified. Welcome to the Student Portal!`,
+          link: '/student',
+          read: false,
+          recipientId: student.id,
+          targetRoles: [Role.STUDENT],
+          targetUserIds: user?.id ? [student.id, user.id] : [student.id],
+          targetBatch: student.batch,
+        })
+        .catch(() => {});
+    }
 
     const enriched = await this.buildStudentDetail(student.toObject());
     return {

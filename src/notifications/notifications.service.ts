@@ -1,7 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
-import { ClassStatus, TxType } from '../enums/status.enum.js';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
+import { Role } from '../enums/role.enum.js';
+import { ClassStatus, NoticeStatus, TxType } from '../enums/status.enum.js';
 import {
   Transaction,
   type TransactionDocument,
@@ -10,6 +12,7 @@ import {
   CourseModule,
   type CourseModuleDocument,
 } from '../modules/schemas/module.schema.js';
+import { Notice, type NoticeDocument } from '../notices/schemas/notice.schema.js';
 import {
   OnlineClass,
   type OnlineClassDocument,
@@ -19,6 +22,7 @@ import {
   type SettingsDocument,
 } from '../settings/schemas/settings.schema.js';
 import { Student, type StudentDocument } from '../students/schemas/student.schema.js';
+import { User, type UserDocument } from '../users/schemas/user.schema.js';
 import { CreateNotificationDto } from './dto/create-notification.dto.js';
 import {
   Notification,
@@ -64,12 +68,249 @@ export class NotificationsService {
     private readonly transactionModel: Model<TransactionDocument>,
     @InjectModel(Settings.name)
     private readonly settingsModel: Model<SettingsDocument>,
+    @Optional()
+    @InjectModel(Notice.name)
+    private readonly noticeModel?: Model<NoticeDocument>,
+    @Optional()
+    @InjectModel(User.name)
+    private readonly userModel?: Model<UserDocument>,
   ) {}
 
-  async getNotifications(): Promise<{
+  private async resolveStudentContext(user: AuthenticatedUser): Promise<{
+    student: Student | null;
+    userId: string;
+  }> {
+    let studentId: string | null = null;
+    let email = user.email?.toLowerCase() ?? '';
+
+    if (this.userModel) {
+      const userDoc = await this.userModel
+        .findOne({
+          $or: [
+            { id: user.sub, role: Role.STUDENT },
+            ...(email ? [{ email, role: Role.STUDENT }] : []),
+          ],
+        })
+        .select('studentId email')
+        .lean<{ studentId?: string | null; email?: string }>()
+        .exec();
+      studentId = userDoc?.studentId ?? null;
+      if (userDoc?.email) email = userDoc.email.toLowerCase();
+    }
+
+    const student = studentId
+      ? await this.studentModel.findOne({ id: studentId }).lean<Student>().exec()
+      : email
+        ? await this.studentModel.findOne({ email }).lean<Student>().exec()
+        : null;
+
+    return { student, userId: user.sub };
+  }
+
+  private async getStudentNotifications(
+    user: AuthenticatedUser,
+  ): Promise<{ items: NotificationItem[]; unreadCount: number }> {
+    const { student, userId } = await this.resolveStudentContext(user);
+    if (!student) {
+      return { items: [], unreadCount: 0 };
+    }
+
+    const now = new Date();
+    const today = toISODate(now);
+    const tenDaysAgo = new Date(now);
+    tenDaysAgo.setDate(tenDaysAgo.getDate() - 10);
+    const tenDaysAgoISO = toISODate(tenDaysAgo);
+    const thirtyDaysAgo = new Date(now);
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+
+    const targetIds = Array.from(new Set([student.id, userId].filter(Boolean)));
+    const enrolledModuleIds = student.moduleIds ?? [];
+
+    const [persistedDocs, receiptDocs, notices, classes, transactions] =
+      await Promise.all([
+        this.notificationModel
+          .find({
+            isReceipt: { $ne: true },
+            $and: [
+              {
+                $or: [
+                  { createdAt: { $gte: thirtyDaysAgo } },
+                  { createdAt: { $exists: false } },
+                ],
+              },
+              {
+                $or: [
+                  { recipientId: { $in: targetIds } },
+                  { targetUserIds: { $in: targetIds } },
+                  {
+                    targetRoles: Role.STUDENT,
+                    $and: [
+                      {
+                        $or: [
+                          { targetUserIds: { $exists: false } },
+                          { targetUserIds: { $size: 0 } },
+                        ],
+                      },
+                      {
+                        $or: [
+                          { targetBatch: { $exists: false } },
+                          { targetBatch: null },
+                          { targetBatch: '' },
+                          ...(student.batch ? [{ targetBatch: student.batch }] : []),
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          })
+          .sort({ createdAt: -1 })
+          .limit(30)
+          .lean<Notification[]>()
+          .exec(),
+        this.notificationModel
+          .find({
+            isReceipt: true,
+            recipientId: student.id,
+          })
+          .lean<Notification[]>()
+          .exec(),
+        this.noticeModel
+          ? this.noticeModel
+              .find({
+                status: NoticeStatus.PUBLISHED,
+                publishDate: { $lte: today },
+                $and: [
+                  {
+                    $or: [
+                      { expiresAt: { $gt: now } },
+                      { expiresAt: { $exists: false }, expiryDate: { $gte: today } },
+                      { expiresAt: null, expiryDate: { $gte: today } },
+                    ],
+                  },
+                  {
+                    $or: [
+                      { allBatches: true },
+                      { batches: { $size: 0 } },
+                      ...(student.batch ? [{ batches: student.batch }] : []),
+                    ],
+                  },
+                ],
+              })
+              .sort({ publishDate: -1, createdAt: -1 })
+              .limit(15)
+              .lean<Notice[]>()
+              .exec()
+          : Promise.resolve([]),
+        enrolledModuleIds.length > 0
+          ? this.onlineClassModel
+              .find({
+                moduleId: { $in: enrolledModuleIds },
+                status: ClassStatus.SCHEDULED,
+                start: { $gte: today },
+              })
+              .sort({ start: 1 })
+              .limit(15)
+              .lean<OnlineClass[]>()
+              .exec()
+          : Promise.resolve([]),
+        this.transactionModel
+          .find({
+            studentId: student.id,
+            type: TxType.INCOME,
+            date: { $gte: tenDaysAgoISO, $lte: today },
+          })
+          .sort({ date: -1, createdAt: -1 })
+          .limit(10)
+          .lean<Transaction[]>()
+          .exec(),
+      ]);
+
+    const readIds = new Set<string>();
+    for (const r of receiptDocs) {
+      if (!r.read) continue;
+      if (r.metadata?.sourceId) readIds.add(String(r.metadata.sourceId));
+      else readIds.add(r.id);
+    }
+
+    const items: NotificationItem[] = persistedDocs.map((n) => ({
+      id: n.id,
+      type: n.type,
+      title: n.title,
+      subtitle: n.subtitle,
+      link: n.link && n.link.startsWith('/student') ? n.link : '/student',
+      read: Boolean(n.read || readIds.has(n.id)),
+      persisted: Boolean(n.recipientId && targetIds.includes(n.recipientId)),
+      createdAt: (n as any).createdAt ?? new Date(),
+    }));
+
+    for (const n of notices) {
+      const itemId = `ntc_${n.id}`;
+      items.push({
+        id: itemId,
+        type: 'notice',
+        title: n.title,
+        subtitle: `Notice · ${n.batches?.length ? n.batches.join(', ') : 'All batches'}`,
+        link: '/student',
+        read: readIds.has(itemId),
+        persisted: false,
+        createdAt: (n as any).createdAt ? new Date((n as any).createdAt) : new Date(n.publishDate),
+      });
+    }
+
+    for (const c of classes) {
+      if (c.batch && student.batch && c.batch !== student.batch) continue;
+      const dayLabel = c.start.slice(0, 10) === today ? 'Today' : c.start.slice(5, 10);
+      const itemId = `cls_${c.id}`;
+      items.push({
+        id: itemId,
+        type: 'class',
+        title: c.title,
+        subtitle: `${dayLabel} · ${fmtTime(c.start)}`,
+        link: `/student/modules/${c.moduleId}?tab=calendar`,
+        read: readIds.has(itemId),
+        persisted: false,
+        createdAt: (c as any).createdAt ? new Date((c as any).createdAt) : new Date(),
+      });
+    }
+
+    for (const tx of transactions) {
+      const itemId = `pay_rec_${tx.id}`;
+      items.push({
+        id: itemId,
+        type: 'payment',
+        title: `Payment confirmed: LKR ${tx.amount.toLocaleString()}`,
+        subtitle: tx.description || tx.category || 'Tuition fees',
+        link: '/student/payments',
+        read: readIds.has(itemId),
+        persisted: false,
+        createdAt: (tx as any).createdAt
+          ? new Date((tx as any).createdAt)
+          : tx.date
+            ? new Date(`${tx.date}T00:00:00`)
+            : new Date(),
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.read !== b.read) return a.read ? 1 : -1;
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta;
+    });
+
+    const unreadCount = items.filter((i) => !i.read).length;
+    return { items, unreadCount };
+  }
+
+  async getNotifications(user?: AuthenticatedUser): Promise<{
     items: NotificationItem[];
     unreadCount: number;
   }> {
+    if (user?.role === Role.STUDENT) {
+      return this.getStudentNotifications(user);
+    }
     const now = new Date();
     const today = toISODate(now);
 
@@ -124,7 +365,15 @@ export class NotificationsService {
     );
 
     const items: NotificationItem[] = persisted
-      .filter((n) => !n.isReceipt)
+      .filter((n) => {
+        if (n.isReceipt) return false;
+        const isStudentOnly =
+          (Array.isArray(n.targetRoles) &&
+            n.targetRoles.length === 1 &&
+            n.targetRoles[0] === Role.STUDENT) ||
+          (typeof n.recipientId === 'string' && n.recipientId.startsWith('STU-'));
+        return !isStudentOnly;
+      })
       .map((n) => ({
         id: n.id,
         type: n.type,
@@ -207,13 +456,20 @@ export class NotificationsService {
       }
     }
 
+    const persistedStudentRegIds = new Set(
+      persisted
+        .filter((n) => n.id.startsWith('notif_stu_reg_') || n.id.startsWith('stu_reg_'))
+        .map((n) => n.id.replace(/^(notif_stu_reg_|stu_reg_)/, '')),
+    );
+
     students
       .filter(
         (s) =>
-          s.status === 'pending' ||
-          (s.enrollmentDate &&
-            s.enrollmentDate >= tenDaysAgoISO &&
-            s.enrollmentDate <= today),
+          !persistedStudentRegIds.has(s.id) &&
+          (s.status === 'pending' ||
+            (s.enrollmentDate &&
+              s.enrollmentDate >= tenDaysAgoISO &&
+              s.enrollmentDate <= today)),
       )
       .slice(0, 15)
       .forEach((s) => {
@@ -231,7 +487,11 @@ export class NotificationsService {
           link: isPending ? '/dashboard/students?status=pending' : '/dashboard/students',
           read: readIds.has(itemId),
           persisted: false,
-          createdAt: s.enrollmentDate ? new Date(s.enrollmentDate) : new Date(),
+          createdAt: (s as any).createdAt
+            ? new Date((s as any).createdAt)
+            : s.enrollmentDate
+              ? new Date(`${s.enrollmentDate}T00:00:00`)
+              : new Date(),
         });
       });
 
@@ -258,7 +518,11 @@ export class NotificationsService {
             link: '/dashboard/finance',
             read: readIds.has(itemId),
             persisted: false,
-            createdAt: tx.date ? new Date(tx.date) : new Date(),
+            createdAt: (tx as any).createdAt
+              ? new Date((tx as any).createdAt)
+              : tx.date
+                ? new Date(`${tx.date}T00:00:00`)
+                : new Date(),
           });
         });
     }
@@ -303,7 +567,63 @@ export class NotificationsService {
     };
   }
 
-  async markAsRead(id: string): Promise<{ id: string; read: true }> {
+  async markAsRead(
+    id: string,
+    user?: AuthenticatedUser,
+  ): Promise<{ id: string; read: true }> {
+    if (user?.role === Role.STUDENT) {
+      const { student } = await this.resolveStudentContext(user);
+      const ownerId = student?.id ?? user.sub;
+      const existing = await this.notificationModel
+        .findOne({ id })
+        .lean<Notification>()
+        .exec();
+
+      if (
+        existing &&
+        !existing.isReceipt &&
+        (existing.recipientId === ownerId ||
+          existing.recipientId === user.sub ||
+          existing.targetUserIds?.includes(ownerId) ||
+          existing.targetUserIds?.includes(user.sub))
+      ) {
+        if (!existing.read) {
+          await this.notificationModel
+            .updateOne({ id }, { $set: { read: true } })
+            .exec();
+        }
+        return { id, read: true };
+      }
+
+      const receiptId = `receipt_${ownerId}_${id}`;
+      await this.notificationModel
+        .updateOne(
+          { id: receiptId },
+          {
+            $setOnInsert: {
+              id: receiptId,
+              type: id.startsWith('cls_')
+                ? 'class'
+                : id.startsWith('pay_')
+                  ? 'payment'
+                  : id.startsWith('ntc_')
+                    ? 'notice'
+                    : 'student',
+              title: id,
+              subtitle: '',
+              link: '/student',
+              isReceipt: true,
+              recipientId: ownerId,
+              metadata: { sourceId: id },
+            },
+            $set: { read: true },
+          },
+          { upsert: true },
+        )
+        .exec();
+      return { id, read: true };
+    }
+
     const existing = await this.notificationModel
       .findOne({ id })
       .lean<Notification>()
@@ -344,7 +664,22 @@ export class NotificationsService {
     return { id, read: true };
   }
 
-  async markAllAsRead(): Promise<{ updatedCount: number }> {
+  async markAllAsRead(
+    user?: AuthenticatedUser,
+  ): Promise<{ updatedCount: number }> {
+    if (user?.role === Role.STUDENT) {
+      const { items } = await this.getStudentNotifications(user);
+      const unreadItems = items.filter((i) => !i.read);
+      if (unreadItems.length === 0) {
+        return { updatedCount: 0 };
+      }
+
+      await Promise.all(
+        unreadItems.map((item) => this.markAsRead(item.id, user)),
+      );
+      return { updatedCount: unreadItems.length };
+    }
+
     const { items } = await this.getNotifications();
     const unreadItems = items.filter((i) => !i.read);
     if (unreadItems.length === 0) {

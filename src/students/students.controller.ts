@@ -102,8 +102,11 @@ export class StudentsController {
   @ApiResponse({ status: 404, description: 'Student not found' })
   lookup(
     @Query({ schema: lookupStudentQuerySchema }) query: LookupStudentQueryDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.studentsService.lookupByCode(query.code);
+    return user
+      ? this.studentsService.lookupByCode(query.code, user)
+      : this.studentsService.lookupByCode(query.code);
   }
 
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
@@ -114,8 +117,13 @@ export class StudentsController {
   @ApiParam({ name: 'id', description: 'Student ID (STU-YYYY-NNN) or Mongo _id' })
   @ApiResponse({ status: 200, description: 'Student detail retrieved' })
   @ApiResponse({ status: 404, description: 'Student not found' })
-  findOne(@Param('id') id: string) {
-    return this.studentsService.findOne(id);
+  findOne(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return user
+      ? this.studentsService.findOne(id, user)
+      : this.studentsService.findOne(id);
   }
 
   @Post()
@@ -185,6 +193,7 @@ export class StudentsController {
   }
 
   @Post(':id/verify')
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify pending student and activate student portal account' })
   @ApiParam({ name: 'id', description: 'Student ID (STU-YYYY-NNN) or Mongo _id' })

@@ -39,7 +39,7 @@ export class StudentJwtGuard implements CanActivate {
         ? authHeader.slice(7).trim()
         : null;
 
-    const token = cookieToken || bearerToken;
+    const token = bearerToken || cookieToken;
 
     if (!token) {
       throw new UnauthorizedException('Missing or invalid authorization token');

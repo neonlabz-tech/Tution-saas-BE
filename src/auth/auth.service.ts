@@ -170,6 +170,12 @@ export class AuthService implements OnModuleInit {
       throw new UnauthorizedException('Invalid email or password');
     }
 
+    if (user.role === Role.STUDENT) {
+      throw new ForbiddenException(
+        'Student accounts must sign in through the Student Portal.',
+      );
+    }
+
     this.rateLimiter.recordSuccess(normalizedEmail);
 
     user.lastLoginAt = new Date();

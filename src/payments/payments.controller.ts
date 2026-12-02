@@ -102,8 +102,11 @@ export class PaymentsController {
   @ApiResponse({ status: 200, description: 'Payments list retrieved' })
   listPayments(
     @Query({ schema: paymentsListQuerySchema }) query: PaymentsListQueryDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.paymentsService.listPayments(query);
+    return user
+      ? this.paymentsService.listPayments(query, undefined, user)
+      : this.paymentsService.listPayments(query);
   }
 
   @Get(':id')
@@ -114,8 +117,13 @@ export class PaymentsController {
   @ApiParam({ name: 'id', description: 'Payment ID (PAY-...), receiptNo (RCP-...), or _id' })
   @ApiResponse({ status: 200, description: 'Payment details retrieved' })
   @ApiResponse({ status: 404, description: 'Payment not found' })
-  getPaymentById(@Param('id') id: string) {
-    return this.paymentsService.getPaymentById(id);
+  getPaymentById(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return user
+      ? this.paymentsService.getPaymentById(id, user)
+      : this.paymentsService.getPaymentById(id);
   }
 
   @Post()

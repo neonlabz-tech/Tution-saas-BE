@@ -287,4 +287,39 @@ describe('OverviewService', () => {
     expect(activityFeeds.upcomingClasses[1].classType).toBe('online');
     expect(activityFeeds.upcomingClasses[1].link).toBe('https://zoom.us/j/12345');
   });
+
+  it('excludes pending (unverified) students from outstandingPayments KPIs', async () => {
+    studentModel.find.mockReturnValue(
+      mockFind([
+        {
+          id: 'STU-2026-031',
+          fullName: 'Pending Student',
+          batch: '2028 maths',
+          moduleIds: ['mod_mth'],
+          enrollmentDate: today,
+          status: 'pending',
+        },
+        {
+          id: 'STU-2026-032',
+          fullName: 'Active Student',
+          batch: '2028 maths',
+          moduleIds: ['mod_mth'],
+          enrollmentDate: today,
+          status: 'active',
+        },
+      ]),
+    );
+    teacherModel.find.mockReturnValue(mockFind([]));
+    moduleModel.find.mockReturnValue(
+      mockFind([{ id: 'mod_mth', fee: 7500, status: ModuleStatus.ACTIVE }]),
+    );
+    attendanceModel.find.mockReturnValue(mockFind([]));
+    transactionModel.find.mockReturnValue(mockFind([]));
+    onlineClassModel.find.mockReturnValue(mockFind([]));
+
+    const res = await service.getKpisAndTrends();
+    expect(res.kpis.outstandingPayments.value).toBe(7500);
+    expect(res.kpis.outstandingPayments.studentsWithBalances).toBe(1);
+    expect(res.summary.studentsWithPendingFees).toBe(1);
+  });
 });

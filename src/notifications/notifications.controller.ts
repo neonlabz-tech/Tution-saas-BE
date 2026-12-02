@@ -10,6 +10,10 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
+import {
+  type AuthenticatedUser,
+  CurrentUser,
+} from '../decorators/current-user.decorator.js';
 import { AllowedRoles } from '../decorators/roles.decorator.js';
 import { Public } from '../decorators/public.decorator.js';
 import { Role } from '../enums/role.enum.js';
@@ -25,8 +29,10 @@ export class NotificationsController {
 
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
   @Get()
-  getNotifications() {
-    return this.notificationsService.getNotifications();
+  getNotifications(@CurrentUser() user?: AuthenticatedUser) {
+    return user
+      ? this.notificationsService.getNotifications(user)
+      : this.notificationsService.getNotifications();
   }
 
   @Post()
@@ -38,14 +44,21 @@ export class NotificationsController {
 
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
   @Patch('read-all')
-  markAllAsRead() {
-    return this.notificationsService.markAllAsRead();
+  markAllAsRead(@CurrentUser() user?: AuthenticatedUser) {
+    return user
+      ? this.notificationsService.markAllAsRead(user)
+      : this.notificationsService.markAllAsRead();
   }
 
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
   @Patch(':id/read')
-  markAsRead(@Param('id') id: string) {
-    return this.notificationsService.markAsRead(id);
+  markAsRead(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return user
+      ? this.notificationsService.markAsRead(id, user)
+      : this.notificationsService.markAsRead(id);
   }
 
   @Delete(':id')

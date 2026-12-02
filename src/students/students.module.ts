@@ -17,6 +17,10 @@ import {
   CourseModule,
   CourseModuleSchema,
 } from '../modules/schemas/module.schema.js';
+import {
+  Notification,
+  NotificationSchema,
+} from '../notifications/schemas/notification.schema.js';
 import { User, UserSchema } from '../users/schemas/user.schema.js';
 import { Teacher, TeacherSchema } from '../teachers/schemas/teacher.schema.js';
 import { StudentRegisteredListener } from './listeners/student-registered.listener.js';
@@ -37,6 +41,7 @@ import { StudentsService } from './students.service.js';
       { name: AttendanceRecord.name, schema: AttendanceRecordSchema },
       { name: Transaction.name, schema: TransactionSchema },
       { name: Payment.name, schema: PaymentSchema },
+      { name: Notification.name, schema: NotificationSchema },
     ]),
   ],
   controllers: [StudentsController],
