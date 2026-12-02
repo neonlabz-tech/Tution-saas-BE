@@ -74,6 +74,12 @@ export interface AttachmentDownloadResult {
   fileName: string;
 }
 
+export interface AttachmentStreamResult {
+  buffer: Buffer;
+  fileName: string;
+  mimeType: string;
+}
+
 /**
  * States that have their own filter option and count. Expired notices are
  * still returned to admins (under "all"), but hidden from other portals.
@@ -518,10 +524,10 @@ export class NoticesService implements OnModuleInit {
     return this.toView(savedObj, now);
   }
 
-  async getAttachmentDownload(
+  private async resolveActiveAttachment(
     id: string,
     options: NoticeFindOptions = {},
-  ): Promise<AttachmentDownloadResult> {
+  ): Promise<NoticeAttachment> {
     const existing = await this.noticeModel.findOne({ id }).exec();
     const now = new Date();
     const today = todayISO(now);
@@ -557,15 +563,36 @@ export class NoticesService implements OnModuleInit {
       );
     }
 
+    return existing.attachment;
+  }
+
+  async getAttachmentDownload(
+    id: string,
+    options: NoticeFindOptions = {},
+  ): Promise<AttachmentDownloadResult> {
+    const att = await this.resolveActiveAttachment(id, options);
     const url = await this.r2Storage.getPresignedDownloadUrl(
-      existing.attachment.key,
-      existing.attachment.fileName,
+      att.key,
+      att.fileName,
       60,
     );
 
     return {
       url,
-      fileName: existing.attachment.fileName,
+      fileName: att.fileName,
+    };
+  }
+
+  async getAttachmentStream(
+    id: string,
+    options: NoticeFindOptions = {},
+  ): Promise<AttachmentStreamResult> {
+    const att = await this.resolveActiveAttachment(id, options);
+    const obj = await this.r2Storage.getObjectBuffer(att.key);
+    return {
+      buffer: obj.buffer,
+      fileName: att.fileName,
+      mimeType: att.mimeType || obj.contentType || 'application/octet-stream',
     };
   }
 

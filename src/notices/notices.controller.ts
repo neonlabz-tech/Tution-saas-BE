@@ -15,6 +15,7 @@ import {
   Query,
   Req,
   Res,
+  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -228,8 +229,19 @@ export class NoticesController {
     @Param('id') id: string,
     @Res({ passthrough: true }) res: Response,
     @Req() req: Request,
+    @Query('download') download?: string,
     @CurrentUser() user?: AuthenticatedUser,
-  ): Promise<AttachmentDownloadResult | void> {
+  ): Promise<AttachmentDownloadResult | StreamableFile | void> {
+    if (download === '1' || download === 'true') {
+      const file = await this.noticesService.getAttachmentStream(id, viewOptions(user));
+      const safeName = file.fileName.replace(/["\r\n]/g, '_');
+      res.set({
+        'Content-Type': file.mimeType,
+        'Content-Disposition': `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+        'Cache-Control': 'private, no-store',
+      });
+      return new StreamableFile(file.buffer);
+    }
     const result = await this.noticesService.getAttachmentDownload(id, viewOptions(user));
     if (req.headers.accept?.includes('text/html')) {
       return res.redirect(result.url);

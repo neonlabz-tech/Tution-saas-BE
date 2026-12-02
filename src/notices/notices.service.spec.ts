@@ -81,6 +81,10 @@ describe('NoticesService', () => {
       getPresignedDownloadUrl: vi
         .fn()
         .mockResolvedValue('https://r2.example.com/signed-url'),
+      getObjectBuffer: vi.fn().mockResolvedValue({
+        buffer: Buffer.from('excel-bytes'),
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }),
     };
     notificationModel = {
       create: vi.fn().mockResolvedValue({}),
@@ -457,6 +461,30 @@ describe('NoticesService', () => {
       expect(r2Storage.deleteObject).toHaveBeenCalledWith('notices/NTC-001/tt.pdf');
       expect(expiredDoc.attachment).toBeNull();
       expect(expiredDoc.attachmentExpired).toBe(true);
+    });
+
+    it('streams active attachment bytes directly without external redirect', async () => {
+      const activeDoc = {
+        ...sample,
+        expiresAt: new Date(2026, 10, 25, 23, 59, 0),
+        attachment: {
+          key: 'notices/NTC-001/marks.xlsx',
+          fileName: 'marks.xlsx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          size: 11,
+          uploadedAt: new Date(),
+        },
+        attachmentExpired: false,
+      };
+      noticeModel.findOne.mockReturnValue({ exec: vi.fn().mockResolvedValue(activeDoc) });
+
+      const streamed = await service.getAttachmentStream('NTC-001', { activeOnly: true });
+      expect(r2Storage.getObjectBuffer).toHaveBeenCalledWith('notices/NTC-001/marks.xlsx');
+      expect(streamed).toEqual({
+        buffer: Buffer.from('excel-bytes'),
+        fileName: 'marks.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
     });
 
     it('cron cleanup removes expired attachments from R2 and marks attachmentExpired=true', async () => {

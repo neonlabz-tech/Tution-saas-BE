@@ -4,6 +4,7 @@ import {
   HttpStatus,
   Injectable,
   NestInterceptor,
+  StreamableFile,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Observable } from 'rxjs';
@@ -22,6 +23,14 @@ export class ResponseInterceptor implements NestInterceptor {
 
     return next.handle().pipe(
       map((data: unknown) => {
+        if (
+          response.headersSent ||
+          data instanceof StreamableFile ||
+          Buffer.isBuffer(data)
+        ) {
+          return data as ApiResponse<unknown>;
+        }
+
         const statusCode = response.statusCode || HttpStatus.OK;
 
         if (
