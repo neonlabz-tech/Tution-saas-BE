@@ -285,6 +285,26 @@ describe('TeachersService', () => {
     });
   });
 
+  describe('findMe', () => {
+    it('resolves teacher profile by user.teacherId or email fallback', async () => {
+      userModel.findOne.mockReturnValue(mockQuery({ teacherId: null, email: 'anura.w@eduflow.lk' }));
+      teacherModel.findOne.mockReturnValue(mockQuery(sampleTeachers[0]));
+      moduleModel.find.mockReturnValue(mockQuery(sampleModules.slice(0, 2)));
+      studentModel.find.mockReturnValue(mockQuery(sampleStudents.slice(0, 2)));
+      onlineClassModel.find.mockReturnValue(mockQuery([]));
+
+      const res = await service.findMe({
+        sub: 'USR-TCH-1',
+        email: 'anura.w@eduflow.lk',
+        fullName: 'Dr. Anura Wijesekara',
+        role: 'teacher' as never,
+      });
+
+      expect(res.id).toBe('TCH-001');
+      expect(res.batches).toEqual(['2025-A Morning', '2025-B Evening']);
+    });
+  });
+
   describe('create', () => {
     it('creates teacher with auto-generated TCH-XXX id and assigns modules', async () => {
       teacherModel.findOne.mockReturnValue(mockQuery(null));
@@ -379,7 +399,75 @@ describe('TeachersService', () => {
           status: TeacherStatus.ACTIVE,
         }),
       );
+      expect(userModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          role: 'teacher',
+          teacherId: 'TCH-001',
+          mustChangePassword: true,
+        }),
+      );
       expect(res.assignedModules).toEqual([]);
+    });
+
+    it('auto-generates random password when omitted and uses custom password when provided', async () => {
+      teacherModel.findOne.mockReturnValue(mockQuery(null));
+      teacherModel.find.mockReturnValue(mockQuery([]));
+      const createdTeacher: Teacher = {
+        id: 'TCH-001',
+        fullName: 'Mr. Kamal Silva',
+        email: 'kamal.t@eduflow.lk',
+        phone: '0771234512',
+        qualification: '',
+        specialization: '',
+        batches: [],
+        moduleIds: [],
+        joiningDate: '2026-11-11',
+        status: TeacherStatus.ACTIVE,
+      };
+      teacherModel.create.mockResolvedValue({
+        ...createdTeacher,
+        toObject: () => createdTeacher,
+      });
+      moduleModel.find.mockReturnValue(mockQuery([]));
+      onlineClassModel.find.mockReturnValue(mockQuery([]));
+
+      await service.create({
+        fullName: 'Mr. Kamal Silva',
+        email: 'kamal.t@eduflow.lk',
+        phone: '0771234512',
+        joiningDate: '2026-11-11',
+      });
+
+      const firstTeacherCall = teacherModel.create.mock.calls[0][0];
+      expect(typeof firstTeacherCall.password).toBe('string');
+      expect(firstTeacherCall.password).not.toBe('Teacher@123');
+      expect(userModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          passwordHash: firstTeacherCall.password,
+          mustChangePassword: true,
+        }),
+      );
+
+      teacherModel.create.mockClear();
+      userModel.create.mockClear();
+
+      await service.create({
+        fullName: 'Ms. Dilani Perera',
+        email: 'dilani.t@eduflow.lk',
+        phone: '0771234513',
+        joiningDate: '2026-11-11',
+        password: 'CustomPass@99',
+      });
+
+      const secondTeacherCall = teacherModel.create.mock.calls[0][0];
+      expect(typeof secondTeacherCall.password).toBe('string');
+      expect(secondTeacherCall.password).not.toBe('CustomPass@99');
+      expect(userModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          passwordHash: secondTeacherCall.password,
+          mustChangePassword: true,
+        }),
+      );
     });
 
     it('throws ConflictException when email already exists', async () => {

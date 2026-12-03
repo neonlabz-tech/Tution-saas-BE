@@ -16,7 +16,6 @@ export const updateModuleSchema = z.object({
   description: z
     .string()
     .trim()
-    .min(10, 'Description must be at least 10 characters')
     .optional(),
   fee: z
     .number({ message: 'Fee must be a valid number' })
@@ -25,7 +24,6 @@ export const updateModuleSchema = z.object({
   duration: z
     .string()
     .trim()
-    .min(2, 'Duration must be at least 2 characters')
     .optional(),
   teacherId: z.preprocess(
     (val) =>

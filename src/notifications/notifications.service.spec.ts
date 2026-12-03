@@ -2,6 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
+import { Role } from '../enums/role.enum.js';
 import {
   ClassStatus,
   ModuleStatus,
@@ -246,5 +247,187 @@ describe('NotificationsService', () => {
   it('throws NotFoundException when deleting missing notification', async () => {
     notificationModel.deleteOne.mockReturnValue(mockChain({ deletedCount: 0 }));
     await expect(service.remove('missing')).rejects.toThrow(NotFoundException);
+  });
+
+  it('scopes notifications strictly to the authenticated student (never returns admin alerts)', async () => {
+    studentModel.findOne = vi.fn().mockReturnValue(
+      mockChain({
+        id: 'STU-2026-031',
+        email: 'student31@mail.lk',
+        batch: '2028 maths',
+        moduleIds: ['mod_ae409409'],
+      }),
+    );
+    notificationModel.find
+      .mockReturnValueOnce(
+        mockChain([
+          {
+            id: 'notif_stu_approved_STU-2026-031',
+            type: 'student',
+            title: 'Registration Approved & Welcome!',
+            subtitle: 'Your account (STU-2026-031) for 2028 maths has been verified.',
+            link: '/student',
+            read: false,
+            recipientId: 'STU-2026-031',
+          },
+        ]),
+      )
+      .mockReturnValueOnce(mockChain([]));
+    onlineClassModel.find.mockReturnValue(mockChain([]));
+    transactionModel.find.mockReturnValue(mockChain([]));
+
+    const res = await service.getNotifications({
+      sub: 'STU-USR-031',
+      email: 'student31@mail.lk',
+      fullName: 'Student 31',
+      role: Role.STUDENT,
+    });
+
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0].id).toBe('notif_stu_approved_STU-2026-031');
+    expect(res.unreadCount).toBe(1);
+  });
+
+  it('does not create duplicate verification notification when notif_stu_reg_ already exists', async () => {
+    const regTime = new Date('2026-12-01T02:08:00.000Z');
+    notificationModel.find.mockReturnValue(
+      mockChain([
+        {
+          id: 'notif_stu_reg_STU-2026-031',
+          type: 'student',
+          title: 'Student Verification Required: QA Student Test',
+          subtitle: 'QA Student Test awaiting verification',
+          link: '/dashboard/students?status=pending',
+          read: false,
+          recipientId: null,
+          createdAt: regTime,
+        },
+      ]),
+    );
+    onlineClassModel.find.mockReturnValue(mockChain([]));
+    studentModel.find.mockReturnValue(
+      mockChain([
+        {
+          id: 'STU-2026-031',
+          fullName: 'QA Student Test',
+          batch: '2028 maths',
+          enrollmentDate: '2026-12-01',
+          status: 'pending',
+          moduleIds: [],
+          createdAt: regTime,
+        },
+      ]),
+    );
+    moduleModel.find.mockReturnValue(mockChain([]));
+    transactionModel.find.mockReturnValue(mockChain([]));
+    settingsModel.findOne.mockReturnValue(mockChain(null));
+
+    const res = await service.getNotifications();
+    const verificationNotifs = res.items.filter((i) =>
+      i.title.includes('Student Verification Required'),
+    );
+    expect(verificationNotifs).toHaveLength(1);
+    expect(verificationNotifs[0].id).toBe('notif_stu_reg_STU-2026-031');
+  });
+
+  it('delivers persisted teacher notice notifications to matching student and admin', async () => {
+    studentModel.findOne = vi.fn().mockReturnValue(
+      mockChain({
+        id: 'STU-TEST-1',
+        email: 'student.test@example.com',
+        batch: 'Batch A',
+        moduleIds: [],
+      }),
+    );
+    notificationModel.find
+      .mockReturnValueOnce(
+        mockChain([
+          {
+            id: 'notif_ntc_NTC-025_batch-a',
+            type: 'notice',
+            title: 'Exam Marks Released',
+            subtitle: 'Teacher Notice (Teacher One) · Batch A',
+            link: '/student',
+            read: false,
+            recipientId: null,
+            targetRoles: [Role.STUDENT],
+            targetBatch: 'Batch A',
+            metadata: {
+              noticeId: 'NTC-025',
+              audience: 'student',
+              attachment: { fileName: 'marks.xlsx', size: 2048, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+            },
+          },
+        ]),
+      )
+      .mockReturnValueOnce(mockChain([]));
+    onlineClassModel.find.mockReturnValue(mockChain([]));
+    transactionModel.find.mockReturnValue(mockChain([]));
+
+    const studentRes = await service.getNotifications({
+      sub: 'STU-USR-1',
+      email: 'student.test@example.com',
+      fullName: 'Student One',
+      role: Role.STUDENT,
+    });
+
+    expect(studentRes.items).toHaveLength(1);
+    expect(studentRes.items[0]).toMatchObject({
+      id: 'notif_ntc_NTC-025_batch-a',
+      type: 'notice',
+      title: 'Exam Marks Released',
+      read: false,
+      metadata: expect.objectContaining({
+        noticeId: 'NTC-025',
+        attachment: expect.objectContaining({ fileName: 'marks.xlsx' }),
+      }),
+    });
+
+    notificationModel.find.mockReturnValue(
+      mockChain([
+        {
+          id: 'notif_ntc_NTC-025_batch-a',
+          type: 'notice',
+          title: 'Exam Marks Released',
+          link: '/student',
+          read: false,
+          recipientId: null,
+          targetRoles: [Role.STUDENT],
+        },
+        {
+          id: 'notif_ntc_admin_NTC-025',
+          type: 'notice',
+          title: 'Teacher notice: Exam Marks Released',
+          subtitle: 'Teacher One · Batch A',
+          link: '/dashboard/notices',
+          read: false,
+          recipientId: null,
+          targetRoles: [Role.ADMIN, Role.SUPER_ADMIN],
+          metadata: {
+            noticeId: 'NTC-025',
+            audience: 'admin',
+            attachment: { fileName: 'marks.xlsx', size: 2048, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+          },
+        },
+      ]),
+    );
+    onlineClassModel.find.mockReturnValue(mockChain([]));
+    studentModel.find.mockReturnValue(mockChain([]));
+    moduleModel.find.mockReturnValue(mockChain([]));
+    transactionModel.find.mockReturnValue(mockChain([]));
+    settingsModel.findOne.mockReturnValue(mockChain(null));
+
+    const adminRes = await service.getNotifications();
+    expect(adminRes.items).toHaveLength(1);
+    expect(adminRes.items[0]).toMatchObject({
+      id: 'notif_ntc_admin_NTC-025',
+      type: 'notice',
+      title: 'Teacher notice: Exam Marks Released',
+      link: '/dashboard/notices',
+      metadata: expect.objectContaining({
+        noticeId: 'NTC-025',
+        attachment: expect.objectContaining({ fileName: 'marks.xlsx' }),
+      }),
+    });
   });
 });

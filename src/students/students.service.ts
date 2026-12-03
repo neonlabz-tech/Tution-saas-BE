@@ -3,13 +3,20 @@ import bcrypt from 'bcryptjs';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { type Connection, type Model, Types } from 'mongoose';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
+import {
+  Notification,
+  type NotificationDocument,
+} from '../notifications/schemas/notification.schema.js';
 import {
   AttendanceRecord,
   type AttendanceRecordDocument,
@@ -53,6 +60,17 @@ export interface PopulatedStudentModule {
   code: string;
   name: string;
   fee: number;
+}
+
+export interface TeacherStudentListItem {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  batch: string;
+  moduleIds: string[];
+  status: StudentStatus;
+  enrollmentDate: string;
 }
 
 export interface StudentListItem {
@@ -138,9 +156,17 @@ export class StudentsService {
 
     private readonly eventEmitter: EventEmitter2,
     private readonly mailService: MailService,
+
+    @Optional()
+    @InjectModel(Notification.name)
+    private readonly notificationModel?: Model<NotificationDocument>,
   ) {}
 
-  async findAll(query: StudentQueryDto) {
+  async findAll(query: StudentQueryDto, user?: AuthenticatedUser) {
+    if (user?.role === Role.TEACHER) {
+      return this.findAllForTeacher(query, user);
+    }
+
     const filter: Record<string, unknown> = {};
 
     if (query.q) {
@@ -208,7 +234,53 @@ export class StudentsService {
     };
   }
 
-  async findOne(id: string): Promise<StudentDetailResponse> {
+  private async resolveOwnStudentRecord(
+    user: AuthenticatedUser,
+  ): Promise<{ studentId: string | null; email: string }> {
+    const userDoc = await this.userModel
+      ?.findOne({
+        $or: [
+          { id: user.sub, role: Role.STUDENT },
+          { email: user.email?.toLowerCase(), role: Role.STUDENT },
+        ],
+      })
+      .select('studentId email')
+      .lean<{ studentId?: string | null; email: string }>()
+      .exec();
+
+    return {
+      studentId: userDoc?.studentId ?? null,
+      email: (userDoc?.email ?? user.email ?? '').toLowerCase(),
+    };
+  }
+
+  async findOne(
+    id: string,
+    user?: AuthenticatedUser,
+  ): Promise<StudentDetailResponse> {
+    if (user?.role === Role.STUDENT) {
+      const own = await this.resolveOwnStudentRecord(user);
+      if (!own.studentId) {
+        throw new ForbiddenException(
+          'You do not have access to this student record',
+        );
+      }
+      if (!Types.ObjectId.isValid(id) && id.toLowerCase() !== own.studentId.toLowerCase()) {
+        throw new ForbiddenException(
+          'You can only access your own student profile',
+        );
+      }
+      const student = await this.studentModel
+        .findOne(this.buildStudentIdFilter(id))
+        .lean();
+      if (!student || student.id.toLowerCase() !== own.studentId.toLowerCase()) {
+        throw new ForbiddenException(
+          'You can only access your own student profile',
+        );
+      }
+      return this.buildStudentDetail(student);
+    }
+
     const student = await this.studentModel
       .findOne(this.buildStudentIdFilter(id))
       .lean();
@@ -220,7 +292,10 @@ export class StudentsService {
     return this.buildStudentDetail(student);
   }
 
-  async lookupByCode(code: string): Promise<StudentDetailResponse> {
+  async lookupByCode(
+    code: string,
+    user?: AuthenticatedUser,
+  ): Promise<StudentDetailResponse> {
     const normalized = code
       .trim()
       .replace(/^eduflow:/i, '')
@@ -228,6 +303,34 @@ export class StudentsService {
 
     if (!normalized) {
       throw new BadRequestException('Invalid lookup code');
+    }
+
+    if (user?.role === Role.STUDENT) {
+      const own = await this.resolveOwnStudentRecord(user);
+      if (!own.studentId) {
+        throw new ForbiddenException(
+          'You do not have access to this student record',
+        );
+      }
+      const ownStudent = await this.studentModel
+        .findOne({ id: own.studentId })
+        .lean();
+      if (!ownStudent) {
+        throw new ForbiddenException(
+          'You can only look up your own student record',
+        );
+      }
+      const normLower = normalized.toLowerCase();
+      const matchesOwn =
+        normalized === ownStudent.ref ||
+        normLower === ownStudent.id.toLowerCase() ||
+        normLower === ownStudent.email.toLowerCase();
+      if (!matchesOwn) {
+        throw new ForbiddenException(
+          'You can only look up your own student record',
+        );
+      }
+      return this.buildStudentDetail(ownStudent);
     }
 
     const student = await this.studentModel
@@ -368,6 +471,23 @@ export class StudentsService {
         isSelfRegistered,
       ),
     );
+
+    if (!isSelfRegistered && createdStudent.status === 'active' && typeof this.notificationModel?.create === 'function') {
+      await this.notificationModel
+        .create({
+          id: `notif_stu_welcome_${createdStudent.id}`,
+          type: 'student',
+          title: `Welcome to the Student Portal, ${createdStudent.fullName}!`,
+          subtitle: `Your enrollment (${createdStudent.id}) in ${createdStudent.batch} is active.`,
+          link: '/student',
+          read: false,
+          recipientId: createdStudent.id,
+          targetRoles: [Role.STUDENT],
+          targetUserIds: [createdStudent.id],
+          targetBatch: createdStudent.batch,
+        })
+        .catch(() => {});
+    }
 
     const feeTotal = modules.reduce((sum, m) => sum + m.fee, 0);
 
@@ -979,11 +1099,173 @@ export class StudentsService {
       studentId: student.id,
     });
 
+    if (typeof this.notificationModel?.create === 'function') {
+      await this.notificationModel
+        .create({
+          id: `notif_stu_approved_${student.id}`,
+          type: 'student',
+          title: 'Registration Approved & Welcome!',
+          subtitle: `Your account (${student.id}) for ${student.batch} has been verified. Welcome to the Student Portal!`,
+          link: '/student',
+          read: false,
+          recipientId: student.id,
+          targetRoles: [Role.STUDENT],
+          targetUserIds: user?.id ? [student.id, user.id] : [student.id],
+          targetBatch: student.batch,
+        })
+        .catch(() => {});
+    }
+
     const enriched = await this.buildStudentDetail(student.toObject());
     return {
       message: 'Student verified and activated successfully',
       student: enriched,
     };
+  }
+
+  private async findAllForTeacher(
+    query: StudentQueryDto,
+    user: AuthenticatedUser,
+  ): Promise<{
+    items: TeacherStudentListItem[];
+    pagination: { total: number; page: number; limit: number; totalPages: number };
+    summary: { total: number; filteredTotal: number; activeCount: number };
+  }> {
+    const { page, limit, sortBy, sortOrder } = query;
+    const emptyResult = {
+      items: [],
+      pagination: { total: 0, page, limit, totalPages: 1 },
+      summary: { total: 0, filteredTotal: 0, activeCount: 0 },
+    };
+
+    const assignedModuleIds = await this.resolveTeacherAssignedModuleIds(user);
+    if (assignedModuleIds.length === 0) {
+      return emptyResult;
+    }
+
+    if (query.moduleId && !assignedModuleIds.includes(query.moduleId)) {
+      return emptyResult;
+    }
+
+    const baseScope: Record<string, unknown> = {
+      moduleIds: { $in: assignedModuleIds },
+    };
+    const filter: Record<string, unknown> = {
+      moduleIds: query.moduleId ? query.moduleId : { $in: assignedModuleIds },
+    };
+
+    if (query.q) {
+      const regex = new RegExp(this.escapeRegex(query.q), 'i');
+      filter.$or = [{ fullName: regex }, { id: regex }, { email: regex }];
+    }
+
+    if (query.batch) {
+      filter.batch = query.batch;
+    }
+
+    if (query.status) {
+      filter.status = query.status;
+    }
+
+    const safeSortBy =
+      sortBy === 'feeTotal' || sortBy === 'paidTotal' || sortBy === 'outstanding'
+        ? 'fullName'
+        : sortBy;
+    const sortDirection = sortOrder === 'asc' ? 1 : -1;
+
+    const [totalAll, activeCount, filteredTotal, students] = await Promise.all([
+      this.studentModel.countDocuments(baseScope),
+      this.studentModel.countDocuments({ ...baseScope, status: 'active' }),
+      this.studentModel.countDocuments(filter),
+      this.studentModel
+        .find(filter)
+        .select('id fullName email phone batch moduleIds status enrollmentDate')
+        .sort({ [safeSortBy]: sortDirection })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean<
+          Array<
+            Pick<
+              Student,
+              | 'id'
+              | 'fullName'
+              | 'email'
+              | 'phone'
+              | 'batch'
+              | 'moduleIds'
+              | 'status'
+              | 'enrollmentDate'
+            >
+          >
+        >(),
+    ]);
+
+    const items: TeacherStudentListItem[] = students.map((s) => ({
+      id: s.id,
+      fullName: s.fullName,
+      email: s.email,
+      phone: s.phone,
+      batch: s.batch,
+      moduleIds: s.moduleIds ?? [],
+      status: s.status,
+      enrollmentDate: s.enrollmentDate,
+    }));
+
+    return {
+      items,
+      pagination: {
+        total: filteredTotal,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(filteredTotal / limit)),
+      },
+      summary: {
+        total: totalAll,
+        filteredTotal,
+        activeCount,
+      },
+    };
+  }
+
+  private async resolveTeacherAssignedModuleIds(
+    user: AuthenticatedUser,
+  ): Promise<string[]> {
+    const userDoc = await this.userModel
+      .findOne({ id: user.sub })
+      .select('id teacherId email')
+      .lean<Pick<User, 'id' | 'teacherId' | 'email'>>()
+      .exec();
+
+    const lookupEmail = (userDoc?.email || user.email || '').trim().toLowerCase();
+    const teacherFilter = userDoc?.teacherId
+      ? { id: userDoc.teacherId }
+      : lookupEmail
+        ? { email: lookupEmail }
+        : null;
+
+    const teacherDoc = teacherFilter
+      ? await this.teacherModel
+          .findOne(teacherFilter)
+          .select('id moduleIds')
+          .lean<Pick<Teacher, 'id' | 'moduleIds'>>()
+          .exec()
+      : null;
+
+    const resolvedTeacherId = userDoc?.teacherId ?? teacherDoc?.id ?? '';
+    const assignedModules = resolvedTeacherId
+      ? await this.moduleModel
+          .find({ teacherId: resolvedTeacherId })
+          .select('id')
+          .lean<Array<Pick<CourseModule, 'id'>>>()
+          .exec()
+      : [];
+
+    const merged = new Set<string>([
+      ...(teacherDoc?.moduleIds ?? []),
+      ...assignedModules.map((m) => m.id),
+    ]);
+
+    return Array.from(merged).filter(Boolean);
   }
 
   private async generateNextStudentUserId(): Promise<string> {

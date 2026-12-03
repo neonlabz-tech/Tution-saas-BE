@@ -15,6 +15,7 @@ import {
   Query,
   Req,
   Res,
+  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -54,15 +55,32 @@ import {
   type UploadedNoticeFile,
 } from './notices.service.js';
 
-const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const ALLOWED_ATTACHMENT_MIME_TYPES = new Set([
   'application/pdf',
   'image/png',
   'image/jpeg',
   'image/webp',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'text/csv',
+  'application/csv',
 ]);
+const EXCEL_EXT_RE = /\.(xlsx?|csv)$/i;
+
+function isAllowedNoticeAttachment(file: UploadedNoticeFile): boolean {
+  if (ALLOWED_ATTACHMENT_MIME_TYPES.has(file.mimetype)) return true;
+  if (
+    (!file.mimetype || file.mimetype === 'application/octet-stream') &&
+    EXCEL_EXT_RE.test(file.originalname)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const MANAGER_ROLES: Role[] = [Role.ADMIN, Role.SUPER_ADMIN];
+const AUTHOR_ROLES: Role[] = [Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER];
 
 /** Admins see every notice; other portals only see live (active) ones. */
 function viewOptions(user?: AuthenticatedUser): NoticeFindOptions {
@@ -112,18 +130,21 @@ export class NoticesController {
   }
 
   @Post()
-  @AllowedRoles(...MANAGER_ROLES)
-  @ApiOperation({ summary: 'Create a notice (admin only)' })
+  @AllowedRoles(...AUTHOR_ROLES)
+  @ApiOperation({ summary: 'Create a notice (admin or teacher)' })
   @ApiResponse({ status: 201, description: 'Notice created', type: NoticeEnvelopeDto })
   @ApiResponse(BAD_REQUEST)
   @ApiResponse(FORBIDDEN)
-  async createNotice(@Body() dto: CreateNoticeDto): Promise<NoticeView> {
-    return this.noticesService.create(dto);
+  async createNotice(
+    @Body() dto: CreateNoticeDto,
+    @CurrentUser() user?: AuthenticatedUser,
+  ): Promise<NoticeView> {
+    return this.noticesService.create(dto, user);
   }
 
   @Patch(':id')
-  @AllowedRoles(...MANAGER_ROLES)
-  @ApiOperation({ summary: 'Update a notice (admin only). Send only the fields to change.' })
+  @AllowedRoles(...AUTHOR_ROLES)
+  @ApiOperation({ summary: 'Update a notice (admin, or teacher for own notices). Send only the fields to change.' })
   @ApiParam(ID_PARAM)
   @ApiResponse({ status: 200, description: 'Notice updated', type: NoticeEnvelopeDto })
   @ApiResponse(BAD_REQUEST)
@@ -132,33 +153,35 @@ export class NoticesController {
   async updateNotice(
     @Param('id') id: string,
     @Body() dto: UpdateNoticeDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ): Promise<NoticeView> {
-    return this.noticesService.update(id, dto);
+    return this.noticesService.update(id, dto, user);
   }
 
   @Delete(':id')
-  @AllowedRoles(...MANAGER_ROLES)
+  @AllowedRoles(...AUTHOR_ROLES)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Permanently delete a notice (admin only). Cannot be undone.' })
+  @ApiOperation({ summary: 'Permanently delete a notice (admin, or teacher for own notices). Cannot be undone.' })
   @ApiParam(ID_PARAM)
   @ApiResponse({ status: 200, description: 'Notice deleted', type: NoticeDeletedEnvelopeDto })
   @ApiResponse(FORBIDDEN)
   @ApiResponse(NOT_FOUND)
   async deleteNotice(
     @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
   ): Promise<{ deleted: true; id: string }> {
-    return this.noticesService.delete(id);
+    return this.noticesService.delete(id, user);
   }
 
   @Post(':id/attachment')
-  @AllowedRoles(...MANAGER_ROLES)
+  @AllowedRoles(...AUTHOR_ROLES)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: MAX_ATTACHMENT_BYTES },
     }),
   )
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Upload a PDF or image attachment (max 5 MB, admin only)' })
+  @ApiOperation({ summary: 'Upload a PDF, image, or Excel marks attachment (max 10 MB)' })
   @ApiParam(ID_PARAM)
   @ApiBody({
     schema: {
@@ -183,13 +206,14 @@ export class NoticesController {
       }),
     )
     file: UploadedNoticeFile,
+    @CurrentUser() user?: AuthenticatedUser,
   ): Promise<NoticeView> {
-    if (!ALLOWED_ATTACHMENT_MIME_TYPES.has(file.mimetype)) {
+    if (!isAllowedNoticeAttachment(file)) {
       throw new BadRequestException(
-        'Invalid file type. Allowed: application/pdf, image/png, image/jpeg, image/webp',
+        'Invalid file type. Allowed: Excel (.xlsx, .xls, .csv), PDF, or PNG/JPG/WebP image',
       );
     }
-    return this.noticesService.uploadAttachment(id, file);
+    return this.noticesService.uploadAttachment(id, file, user);
   }
 
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
@@ -205,8 +229,19 @@ export class NoticesController {
     @Param('id') id: string,
     @Res({ passthrough: true }) res: Response,
     @Req() req: Request,
+    @Query('download') download?: string,
     @CurrentUser() user?: AuthenticatedUser,
-  ): Promise<AttachmentDownloadResult | void> {
+  ): Promise<AttachmentDownloadResult | StreamableFile | void> {
+    if (download === '1' || download === 'true') {
+      const file = await this.noticesService.getAttachmentStream(id, viewOptions(user));
+      const safeName = file.fileName.replace(/["\r\n]/g, '_');
+      res.set({
+        'Content-Type': file.mimeType,
+        'Content-Disposition': `attachment; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+        'Cache-Control': 'private, no-store',
+      });
+      return new StreamableFile(file.buffer);
+    }
     const result = await this.noticesService.getAttachmentDownload(id, viewOptions(user));
     if (req.headers.accept?.includes('text/html')) {
       return res.redirect(result.url);
@@ -215,14 +250,17 @@ export class NoticesController {
   }
 
   @Delete(':id/attachment')
-  @AllowedRoles(...MANAGER_ROLES)
+  @AllowedRoles(...AUTHOR_ROLES)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Remove attachment from a notice (admin only)' })
+  @ApiOperation({ summary: 'Remove attachment from a notice (admin, or teacher for own notices)' })
   @ApiParam(ID_PARAM)
   @ApiResponse({ status: 200, description: 'Attachment deleted', type: NoticeEnvelopeDto })
   @ApiResponse(FORBIDDEN)
   @ApiResponse(NOT_FOUND)
-  async deleteAttachment(@Param('id') id: string): Promise<NoticeView> {
-    return this.noticesService.deleteAttachment(id);
+  async deleteAttachment(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ): Promise<NoticeView> {
+    return this.noticesService.deleteAttachment(id, user);
   }
 }

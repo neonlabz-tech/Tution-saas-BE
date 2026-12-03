@@ -1,12 +1,14 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Role } from '../enums/role.enum.js';
 import { TxType } from '../enums/status.enum.js';
 import { Transaction } from '../finance/schemas/transaction.schema.js';
 import { CourseModule } from '../modules/schemas/module.schema.js';
 import { Counter } from '../students/schemas/counter.schema.js';
 import { Student } from '../students/schemas/student.schema.js';
+import { User } from '../users/schemas/user.schema.js';
 import { PaymentsService } from './payments.service.js';
 import { Payment } from './schemas/payment.schema.js';
 
@@ -29,6 +31,7 @@ describe('PaymentsService', () => {
   let studentModel: Record<string, ReturnType<typeof vi.fn>>;
   let moduleModel: Record<string, ReturnType<typeof vi.fn>>;
   let counterModel: Record<string, ReturnType<typeof vi.fn>>;
+  let userModel: Record<string, ReturnType<typeof vi.fn>>;
 
   beforeEach(async () => {
     paymentModel = {
@@ -60,6 +63,10 @@ describe('PaymentsService', () => {
       findOneAndUpdate: vi.fn(),
     };
 
+    userModel = {
+      findOne: vi.fn(),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
@@ -68,6 +75,7 @@ describe('PaymentsService', () => {
         { provide: getModelToken(Student.name), useValue: studentModel },
         { provide: getModelToken(CourseModule.name), useValue: moduleModel },
         { provide: getModelToken(Counter.name), useValue: counterModel },
+        { provide: getModelToken(User.name), useValue: userModel },
       ],
     }).compile();
 
@@ -469,6 +477,36 @@ describe('PaymentsService', () => {
         totalCollected: 25000,
         totalCount: 1,
       });
+    });
+
+    it('blocks student from viewing another student payments and scopes to own studentId', async () => {
+      const studentUser = {
+        sub: 'STU-USR-031',
+        email: 'stu31@mail.lk',
+        fullName: 'Student 31',
+        role: Role.STUDENT,
+      };
+      userModel.findOne.mockReturnValue(
+        createQueryMock({ studentId: 'STU-2026-031' }),
+      );
+
+      await expect(
+        service.listPayments(
+          { page: 1, limit: 20, studentId: 'STU-2026-001' },
+          new Date(),
+          studentUser,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      paymentModel.findOne.mockReturnValue(
+        createQueryMock({
+          id: 'PAY-2026-001',
+          studentId: 'STU-2026-001',
+        }),
+      );
+      await expect(
+        service.getPaymentById('PAY-2026-001', studentUser),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

@@ -1,12 +1,16 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { hash } from 'bcryptjs';
+import { randomInt } from 'node:crypto';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model, PipelineStage } from 'mongoose';
+import { MailService } from '../mail/mail.service.js';
 import { PaginatedDto } from '../common/dto/paginated.dto.js';
 import {
   buildFilterQuery,
@@ -17,6 +21,7 @@ import { getPaginationParams } from '../common/utils/pagination.util.js';
 import { SortDirection } from '../enums/sort-direction.enum.js';
 import { ClassStatus, TeacherStatus } from '../enums/status.enum.js';
 import { Role } from '../enums/role.enum.js';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
 import {
   CourseModule,
   type CourseModuleDocument,
@@ -96,6 +101,9 @@ export class TeachersService {
     private readonly onlineClassModel: Model<OnlineClassDocument>,
     @InjectModel(User.name)
     private readonly userModel: Model<UserDocument>,
+    @Optional()
+    @Inject(MailService)
+    private readonly mailService?: MailService,
   ) {}
 
   async getAllTeachers(
@@ -356,6 +364,31 @@ export class TeachersService {
     return this.buildTeacherProfile(teacher);
   }
 
+  async findMe(user: AuthenticatedUser): Promise<TeacherProfileResponse> {
+    let linkedTeacherId: string | null = null;
+    if (typeof this.userModel?.findOne === 'function' && user?.sub) {
+      const userDoc = await this.userModel
+        .findOne({ id: user.sub })
+        .lean<Pick<User, 'teacherId' | 'email'>>()
+        .exec();
+      linkedTeacherId = userDoc?.teacherId ?? null;
+    }
+
+    const email = user?.email?.trim().toLowerCase();
+    const teacher =
+      (linkedTeacherId
+        ? await this.teacherModel.findOne({ id: linkedTeacherId }).lean<Teacher>().exec()
+        : null) ??
+      (email
+        ? await this.teacherModel.findOne({ email }).lean<Teacher>().exec()
+        : null);
+
+    if (!teacher) {
+      throw new NotFoundException('Teacher profile not found for your account');
+    }
+    return this.buildTeacherProfile(teacher);
+  }
+
   async create(dto: CreateTeacherDto): Promise<TeacherProfileResponse> {
     const normalizedEmail = dto.email.trim().toLowerCase();
 
@@ -404,8 +437,10 @@ export class TeachersService {
     await this.validateModuleIds(moduleIds);
 
     const id = await this.generateNextTeacherId();
-    const rawPassword = dto.password || 'Teacher@123';
+    const rawPassword =
+      dto.password?.trim() || `Tch@${randomInt(100000, 999999)}`;
     const hashedPassword = await hash(rawPassword, 10);
+    const effectiveStatus = dto.status ?? TeacherStatus.ACTIVE;
     const createdDoc = await this.teacherModel.create({
       id,
       fullName: dto.fullName.trim(),
@@ -416,7 +451,7 @@ export class TeachersService {
       batches: dto.batches ?? [],
       moduleIds,
       joiningDate: dto.joiningDate,
-      status: dto.status ?? TeacherStatus.ACTIVE,
+      status: effectiveStatus,
       password: hashedPassword,
       role: Role.TEACHER,
     });
@@ -461,11 +496,21 @@ export class TeachersService {
         email: normalizedEmail,
         passwordHash: hashedPassword,
         role: Role.TEACHER,
-        isActive: true,
+        isActive: effectiveStatus === TeacherStatus.ACTIVE,
+        mustChangePassword: true,
         lastLoginAt: null,
         teacherId: createdDoc.id,
       });
     }
+
+    void this.mailService
+      ?.sendTeacherRegistrationEmail({
+        to: normalizedEmail,
+        fullName: dto.fullName.trim(),
+        teacherId: createdDoc.id,
+        temporaryPassword: rawPassword,
+      })
+      .catch(() => {});
 
     return this.buildTeacherProfile(teacher);
   }
@@ -568,6 +613,23 @@ export class TeachersService {
 
     if (!updated) {
       throw new NotFoundException(`Teacher with ID "${id}" not found`);
+    }
+
+    if (typeof this.userModel?.updateOne === 'function') {
+      const userUpdate: Record<string, unknown> = {};
+      if (dto.fullName !== undefined) userUpdate.fullName = dto.fullName.trim();
+      if (normalizedEmail !== undefined) userUpdate.email = normalizedEmail;
+      if (dto.status !== undefined) {
+        userUpdate.isActive = dto.status === TeacherStatus.ACTIVE;
+      }
+      if ((updatePayload as { password?: string }).password !== undefined) {
+        userUpdate.passwordHash = (updatePayload as { password?: string }).password;
+      }
+      if (Object.keys(userUpdate).length > 0) {
+        await this.userModel
+          .updateOne({ teacherId: id, role: Role.TEACHER }, { $set: userUpdate })
+          .exec();
+      }
     }
 
     if (moduleIds !== undefined) {

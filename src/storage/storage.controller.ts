@@ -49,13 +49,15 @@ export class StorageController {
       fileFilter: (_req, file, cb) => {
         if (
           !file.mimetype.match(
-            /\/(jpg|jpeg|png|webp|svg\+xml|pdf|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document|zip|octet-stream)$/i,
+            /\/(jpg|jpeg|png|webp|svg\+xml|pdf|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document|vnd\.ms-powerpoint|vnd\.openxmlformats-officedocument\.presentationml\.presentation|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|csv|plain|zip|x-zip-compressed|octet-stream)$/i,
           ) &&
-          !file.originalname.match(/\.(pdf|docx?|zip|png|jpe?g|webp)$/i)
+          !file.originalname.match(
+            /\.(pdf|docx?|pptx?|xlsx?|csv|txt|zip|png|jpe?g|webp)$/i,
+          )
         ) {
           cb(
             new BadRequestException(
-              'Unsupported file type. Please upload a PDF, Word document, ZIP archive, or image.',
+              'Unsupported file type. Please upload a PDF, Word, PowerPoint, Excel, CSV, TXT, ZIP archive, or image.',
             ),
             false,
           );
@@ -88,6 +90,7 @@ export class StorageController {
   }
 
   @Delete()
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER)
   async deleteFile(@Query('key') key: string) {
     if (!key) {
       throw new BadRequestException('key query parameter is required');

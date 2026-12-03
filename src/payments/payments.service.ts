@@ -1,11 +1,16 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { type Model, Types } from 'mongoose';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
+import { Role } from '../enums/role.enum.js';
 import { TxType } from '../enums/status.enum.js';
+import { User, type UserDocument } from '../users/schemas/user.schema.js';
 import type { FinancePeriod } from '../finance/finance.constants.js';
 import {
   Transaction,
@@ -166,7 +171,26 @@ export class PaymentsService {
 
     @InjectModel(Counter.name)
     private readonly counterModel: Model<CounterDocument>,
+
+    @Optional()
+    @InjectModel(User.name)
+    private readonly userModel?: Model<UserDocument>,
   ) {}
+
+  private async resolveOwnStudentId(user: AuthenticatedUser): Promise<string | null> {
+    if (!this.userModel) return null;
+    const doc = await this.userModel
+      .findOne({
+        $or: [
+          { id: user.sub, role: Role.STUDENT },
+          { email: user.email?.toLowerCase(), role: Role.STUDENT },
+        ],
+      })
+      .select('studentId')
+      .lean<{ studentId?: string | null }>()
+      .exec();
+    return doc?.studentId ?? null;
+  }
 
   async getStudentPayments(
     query: PaymentStudentsQueryDto,
@@ -311,10 +335,27 @@ export class PaymentsService {
   async listPayments(
     query: PaymentsListQueryDto,
     now = new Date(),
+    user?: AuthenticatedUser,
   ): Promise<PaymentsListResponse> {
     const filter: Record<string, unknown> = {};
 
-    if (query.studentId) filter.studentId = query.studentId;
+    if (user?.role === Role.STUDENT) {
+      const ownStudentId = await this.resolveOwnStudentId(user);
+      if (!ownStudentId) {
+        throw new ForbiddenException(
+          'You do not have permission to view payments',
+        );
+      }
+      if (
+        query.studentId &&
+        query.studentId.toLowerCase() !== ownStudentId.toLowerCase()
+      ) {
+        throw new ForbiddenException('You can only view your own payments');
+      }
+      filter.studentId = ownStudentId;
+    } else if (query.studentId) {
+      filter.studentId = query.studentId;
+    }
     if (query.method) filter.method = query.method;
     if (query.category) filter.category = query.category;
     if (query.status) filter.status = query.status;
@@ -405,11 +446,24 @@ export class PaymentsService {
     };
   }
 
-  async getPaymentById(id: string): Promise<{
+  async getPaymentById(
+    id: string,
+    user?: AuthenticatedUser,
+  ): Promise<{
     payment: PaymentItem;
     student: PaymentStudentInfo | null;
     studentSummary: StudentBalanceSummary | null;
   }> {
+    let ownStudentId: string | null = null;
+    if (user?.role === Role.STUDENT) {
+      ownStudentId = await this.resolveOwnStudentId(user);
+      if (!ownStudentId) {
+        throw new ForbiddenException(
+          'You can only access your own payment records',
+        );
+      }
+    }
+
     const existing = await this.paymentModel
       .findOne(this.buildPaymentIdFilter(id))
       .lean()
@@ -417,6 +471,12 @@ export class PaymentsService {
 
     if (!existing) {
       throw new NotFoundException(`Payment "${id}" not found`);
+    }
+
+    if (user?.role === Role.STUDENT && existing.studentId !== ownStudentId) {
+      throw new ForbiddenException(
+        'You can only access your own payment records',
+      );
     }
 
     const studentDoc = await this.studentModel

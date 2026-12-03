@@ -34,15 +34,18 @@ export class JwtAuthGuard implements CanActivate {
       user?: AuthenticatedUser;
     }>();
 
-    const cookieToken =
-      request.cookies?.[AUTH_COOKIE_NAME] ??
-      extractCookieToken(request.headers?.cookie);
     const authHeader = request.headers?.authorization;
     const bearerToken =
       authHeader && authHeader.startsWith('Bearer ')
         ? authHeader.slice(7).trim()
         : null;
-    const token = cookieToken || bearerToken;
+    const adminCookieToken =
+      request.cookies?.[AUTH_COOKIE_NAME] ??
+      extractCookieToken(request.headers?.cookie, AUTH_COOKIE_NAME);
+
+    // Only accept explicit Bearer tokens or the Admin/Staff auth cookie;
+    // student cookies must never silently authenticate staff/admin endpoints such as /api/auth/me.
+    const token = bearerToken || adminCookieToken;
 
     if (!token) {
       throw new UnauthorizedException('Missing or invalid authorization token');

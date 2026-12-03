@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { MailModule } from '../mail/mail.module.js';
 import {
   CourseModule,
   CourseModuleSchema,
@@ -16,6 +17,7 @@ import { TeachersService } from './teachers.service.js';
 
 @Module({
   imports: [
+    MailModule,
     MongooseModule.forFeature([
       { name: Teacher.name, schema: TeacherSchema },
       { name: CourseModule.name, schema: CourseModuleSchema },

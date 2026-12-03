@@ -13,6 +13,10 @@ import {
 } from '@nestjs/common';
 import { PaginatedDto } from '../common/dto/paginated.dto.js';
 import type { GridFilterModel } from '../common/utils/filter.util.js';
+import {
+  type AuthenticatedUser,
+  CurrentUser,
+} from '../decorators/current-user.decorator.js';
 import { AllowedRoles } from '../decorators/roles.decorator.js';
 import { Role } from '../enums/role.enum.js';
 import { SortDirection } from '../enums/sort-direction.enum.js';
@@ -64,6 +68,12 @@ export class TeachersController {
       batch,
       q,
     );
+  }
+
+  @Get('me')
+  @AllowedRoles(Role.TEACHER, Role.ADMIN, Role.SUPER_ADMIN)
+  findMe(@CurrentUser() user: AuthenticatedUser) {
+    return this.teachersService.findMe(user);
   }
 
   @Get(':id')

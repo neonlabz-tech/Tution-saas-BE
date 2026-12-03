@@ -135,4 +135,23 @@ export class R2StorageService {
       { expiresIn: expiresInSeconds },
     );
   }
+
+  async getObjectBuffer(
+    key: string,
+  ): Promise<{ buffer: Buffer; contentType?: string }> {
+    const res = await this.getClient().send(
+      new GetObjectCommand({
+        Bucket: this.getBucketName(),
+        Key: key,
+      }),
+    );
+    if (!res.Body) {
+      throw new InternalServerErrorException('Empty object body returned by storage');
+    }
+    const bytes = await res.Body.transformToByteArray();
+    return {
+      buffer: Buffer.from(bytes),
+      contentType: res.ContentType,
+    };
+  }
 }

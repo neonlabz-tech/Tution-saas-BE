@@ -84,6 +84,12 @@ export class Notice {
     default: NoticeStatus.PUBLISHED,
   })
   status: NoticeStatus;
+
+  @Prop({ type: String, default: null, index: true })
+  createdById?: string | null;
+
+  @Prop({ type: String, default: null })
+  createdByRole?: string | null;
 }
 
 export const NoticeSchema = SchemaFactory.createForClass(Notice);

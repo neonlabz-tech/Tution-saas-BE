@@ -50,6 +50,7 @@ export interface AuthUserView {
   role: Role;
   isActive: boolean;
   lastLoginAt: Date | null;
+  teacherId?: string | null;
 }
 
 export interface AuthTokenResponse {
@@ -167,6 +168,12 @@ export class AuthService implements OnModuleInit {
     if (!valid) {
       this.rateLimiter.recordFailure(normalizedEmail);
       throw new UnauthorizedException('Invalid email or password');
+    }
+
+    if (user.role === Role.STUDENT) {
+      throw new ForbiddenException(
+        'Student accounts must sign in through the Student Portal.',
+      );
     }
 
     this.rateLimiter.recordSuccess(normalizedEmail);
@@ -394,6 +401,7 @@ export class AuthService implements OnModuleInit {
       role: user.role,
       isActive: user.isActive,
       lastLoginAt: user.lastLoginAt ?? null,
+      teacherId: user.teacherId ?? null,
     };
   }
 

@@ -15,6 +15,8 @@ import {
   CurrentUser,
 } from '../decorators/current-user.decorator.js';
 import { Public } from '../decorators/public.decorator.js';
+import { AllowedRoles } from '../decorators/roles.decorator.js';
+import { Role } from '../enums/role.enum.js';
 import {
   AUTH_COOKIE_NAME,
   getAuthCookieOptions,
@@ -71,6 +73,7 @@ export class AuthController {
     return result;
   }
 
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER)
   @Get('me')
   getMe(@CurrentUser() user: AuthenticatedUser) {
     return this.authService.getProfile(user.sub);
@@ -83,6 +86,7 @@ export class AuthController {
     return this.authService.logout();
   }
 
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER)
   @Patch('change-password')
   changePassword(
     @CurrentUser() user: AuthenticatedUser,

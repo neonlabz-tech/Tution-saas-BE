@@ -6,6 +6,8 @@ import {
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ROLES_KEY } from '../decorators/roles.decorator.js';
+import { Role } from '../enums/role.enum.js';
 import { createStudentSchema } from './dto/create-student.dto.js';
 import { lookupStudentQuerySchema } from './dto/lookup-student.dto.js';
 import { studentQuerySchema } from './dto/student-query.dto.js';
@@ -79,6 +81,34 @@ describe('StudentsController & Zod DTO Schemas', () => {
 
       await controller.rotateQr('STU-2026-001');
       expect(mockStudentsService.rotateQr).toHaveBeenCalledWith('STU-2026-001');
+
+      const teacherUser = {
+        sub: 'USR-TCH-1',
+        email: 'kaja@eduflow.lk',
+        fullName: 'Kajaluxmy',
+        role: Role.TEACHER,
+      };
+      await controller.findAll(query, teacherUser);
+      expect(mockStudentsService.findAll).toHaveBeenCalledWith(query, teacherUser);
+    });
+
+    it('allows teacher role on findAll while keeping create/update/remove admin-only', () => {
+      const getRoles = (method: 'findAll' | 'create' | 'update' | 'remove') => {
+        const descriptor = Object.getOwnPropertyDescriptor(
+          StudentsController.prototype,
+          method,
+        );
+        return Reflect.getMetadata(ROLES_KEY, descriptor?.value as object) as Role[];
+      };
+
+      expect(getRoles('findAll')).toEqual([
+        Role.ADMIN,
+        Role.SUPER_ADMIN,
+        Role.TEACHER,
+      ]);
+      expect(getRoles('create')).toEqual([Role.ADMIN, Role.SUPER_ADMIN]);
+      expect(getRoles('update')).toEqual([Role.ADMIN, Role.SUPER_ADMIN]);
+      expect(getRoles('remove')).toEqual([Role.ADMIN, Role.SUPER_ADMIN]);
     });
   });
 

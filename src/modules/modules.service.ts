@@ -33,6 +33,15 @@ import {
   type CourseModuleDocument,
 } from './schemas/module.schema.js';
 
+export interface PopulatedModuleTeacher {
+  id: string;
+  fullName: string;
+  email?: string;
+  phone?: string;
+  qualification?: string;
+  specialization?: string;
+}
+
 export interface ModuleListItem {
   id: string;
   code: string;
@@ -41,7 +50,7 @@ export interface ModuleListItem {
   fee: number;
   duration: string;
   teacherId: string | null;
-  teacher: { id: string; fullName: string } | null;
+  teacher: PopulatedModuleTeacher | null;
   batches: string[];
   status: ModuleStatus;
   enrolledCount: number;
@@ -152,8 +161,8 @@ export class ModulesService {
       ),
     );
 
-    const teacherMap = new Map<string, { id: string; fullName: string }>();
-    const teacherByModuleId = new Map<string, { id: string; fullName: string }>();
+    const teacherMap = new Map<string, PopulatedModuleTeacher>();
+    const teacherByModuleId = new Map<string, PopulatedModuleTeacher>();
     const moduleIds = modules.map((m) => m.id);
 
     const teachers = await this.teacherModel
@@ -163,13 +172,21 @@ export class ModulesService {
           { moduleIds: { $in: moduleIds } },
         ],
       })
-      .select('id fullName moduleIds')
+      .select('id fullName email phone qualification specialization moduleIds')
       .lean();
     for (const t of teachers) {
-      teacherMap.set(t.id, { id: t.id, fullName: t.fullName });
-      for (const modId of (t as any).moduleIds ?? []) {
+      const summary: PopulatedModuleTeacher = {
+        id: t.id,
+        fullName: t.fullName,
+        ...(t.email ? { email: t.email } : {}),
+        ...(t.phone ? { phone: t.phone } : {}),
+        ...(t.qualification ? { qualification: t.qualification } : {}),
+        ...(t.specialization ? { specialization: t.specialization } : {}),
+      };
+      teacherMap.set(t.id, summary);
+      for (const modId of (t as { moduleIds?: string[] }).moduleIds ?? []) {
         if (!teacherByModuleId.has(modId)) {
-          teacherByModuleId.set(modId, { id: t.id, fullName: t.fullName });
+          teacherByModuleId.set(modId, summary);
         }
       }
     }
@@ -219,14 +236,21 @@ export class ModulesService {
       throw new NotFoundException(`Module "${id}" not found`);
     }
 
-    let teacher: { id: string; fullName: string; email?: string } | null = null;
+    let teacher: PopulatedModuleTeacher | null = null;
     if (module.teacherId) {
       const t = await this.teacherModel
         .findOne({ id: module.teacherId })
-        .select('id fullName email')
+        .select('id fullName email phone qualification specialization')
         .lean();
       if (t) {
-        teacher = { id: t.id, fullName: t.fullName, email: t.email };
+        teacher = {
+          id: t.id,
+          fullName: t.fullName,
+          ...(t.email ? { email: t.email } : {}),
+          ...(t.phone ? { phone: t.phone } : {}),
+          ...(t.qualification ? { qualification: t.qualification } : {}),
+          ...(t.specialization ? { specialization: t.specialization } : {}),
+        };
       }
     }
 
@@ -293,9 +317,9 @@ export class ModulesService {
         id,
         code,
         name: dto.name,
-        description: dto.description,
+        description: dto.description ?? '',
         fee: dto.fee,
-        duration: dto.duration,
+        duration: dto.duration ?? '',
         teacherId: dto.teacherId ?? null,
         batches: dto.batches,
         status: dto.status,

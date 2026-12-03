@@ -285,6 +285,86 @@ export class MailService {
     }
   }
 
+  async sendTeacherRegistrationEmail(options: {
+    to: string;
+    fullName: string;
+    teacherId: string;
+    temporaryPassword: string;
+  }): Promise<void> {
+    const instituteName = await this.getInstituteName();
+    const appName = this.configService.get<string>('APP_NAME', 'EduFlow');
+    const frontendUrl = (
+      this.configService.get<string>('FRONTEND_URL') || 'http://localhost:5714'
+    ).replace(/\/+$/, '');
+    const loginUrl = `${frontendUrl}/teacher/login`;
+
+    this.logger.log(
+      `[TEACHER REGISTRATION CREDENTIALS] Email: ${options.to} | ID: ${options.teacherId} | Password: ${options.temporaryPassword} | Portal: ${loginUrl}`,
+    );
+
+    const subject = `Welcome to ${instituteName} — Teacher Portal Account (${options.teacherId})`;
+    const text = [
+      `Hello ${options.fullName},`,
+      '',
+      `Welcome to ${instituteName} (${appName})! Your teacher account (${options.teacherId}) has been created.`,
+      '',
+      'Teacher Portal Login Credentials:',
+      `Login URL: ${loginUrl}`,
+      `Email: ${options.to}`,
+      `Temporary Password: ${options.temporaryPassword}`,
+      '',
+      'Please keep your credentials secure and update your password after signing in.',
+      '',
+      'Regards,',
+      instituteName,
+    ].join('\n');
+
+    const html = `
+      <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;background:#ffffff;">
+        <h2 style="color:#0f172a;margin-top:0;">Welcome to ${this.escapeHtml(instituteName)}!</h2>
+        <p style="color:#334155;font-size:15px;line-height:1.5;">Hello <strong>${this.escapeHtml(options.fullName)}</strong>,</p>
+        <p style="color:#334155;font-size:15px;line-height:1.5;">
+          Your teacher profile (<strong>${this.escapeHtml(options.teacherId)}</strong>) has been created. Use the credentials below to sign in to the Teacher Portal:
+        </p>
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:18px 0;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <tr>
+              <td style="padding:6px 0;font-weight:bold;color:#475569;width:150px;">Portal URL:</td>
+              <td style="padding:6px 0;"><a href="${loginUrl}" style="color:#4f46e5;">${loginUrl}</a></td>
+            </tr>
+            <tr>
+              <td style="padding:6px 0;font-weight:bold;color:#475569;">Email:</td>
+              <td style="padding:6px 0;color:#0f172a;">${this.escapeHtml(options.to)}</td>
+            </tr>
+            <tr>
+              <td style="padding:6px 0;font-weight:bold;color:#475569;">Temporary Password:</td>
+              <td style="padding:6px 0;font-family:monospace;font-weight:bold;color:#0f172a;">${this.escapeHtml(options.temporaryPassword)}</td>
+            </tr>
+          </table>
+        </div>
+        <div style="margin:24px 0;text-align:center;">
+          <a href="${loginUrl}" style="background-color:#4f46e5;color:#ffffff;padding:12px 28px;border-radius:8px;text-decoration:none;font-weight:bold;display:inline-block;">
+            Sign in to Teacher Portal
+          </a>
+        </div>
+      </div>
+    `;
+
+    try {
+      await this.deliverEmail({
+        to: options.to,
+        fullName: options.fullName,
+        subject,
+        html,
+        text,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Could not send teacher registration email to ${options.to}: ${err}`,
+      );
+    }
+  }
+
   private async deliverEmail(options: {
     to: string;
     fullName?: string;
