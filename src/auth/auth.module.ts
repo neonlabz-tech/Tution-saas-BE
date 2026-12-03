@@ -15,9 +15,12 @@ import { RolesGuard } from './guards/roles.guard.js';
 import { LoginRateLimiterService } from './login-rate-limiter.service.js';
 import { MailService } from './mail.service.js';
 
+import { RevokedSession, RevokedSessionSchema, SessionRevocationService } from './session-revocation.service.js';
+
 @Module({
   imports: [
     MongooseModule.forFeature([
+      { name: RevokedSession.name, schema: RevokedSessionSchema },
       { name: User.name, schema: UserSchema },
       { name: Notification.name, schema: NotificationSchema },
     ]),
@@ -33,14 +36,17 @@ import { MailService } from './mail.service.js';
     JwtAuthGuard,
     RolesGuard,
     LoginRateLimiterService,
+    SessionRevocationService,
   ],
   exports: [
     AuthService,
     MailService,
     JwtModule,
+    MongooseModule,
     JwtAuthGuard,
     RolesGuard,
     LoginRateLimiterService,
+    SessionRevocationService,
   ],
 })
 export class AuthModule {}

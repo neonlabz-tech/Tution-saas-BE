@@ -41,7 +41,11 @@ export function extractCookieToken(
     const trimmed = part.trim();
     if (trimmed.startsWith(prefix)) {
       const value = trimmed.slice(prefix.length).trim();
-      return value ? decodeURIComponent(value) : null;
+      try {
+        return value ? decodeURIComponent(value) : null;
+      } catch {
+        return null;
+      }
     }
   }
   return null;

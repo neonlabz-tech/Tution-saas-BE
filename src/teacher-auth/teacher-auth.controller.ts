@@ -1,3 +1,5 @@
+import { SessionRevocationService } from '../auth/session-revocation.service.js';
+import { Role } from '../enums/role.enum.js';
 import {
   Body,
   Controller,
@@ -7,10 +9,11 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
-import type { CookieOptions, Response } from 'express';
+import type { CookieOptions, Request, Response } from 'express';
 import {
   type AuthenticatedUser,
   CurrentUser,
@@ -41,7 +44,9 @@ export function getTeacherCookieOptions(maxAgeMs = TEACHER_COOKIE_MAX_AGE): Cook
 @Public()
 @Controller('teacher-auth')
 export class TeacherAuthController {
-  constructor(private readonly teacherAuthService: TeacherAuthService) {}
+  constructor(private readonly teacherAuthService: TeacherAuthService,
+    private readonly sessions: SessionRevocationService,
+  ) {}
 
   @Post('login')
   @HttpCode(HttpStatus.OK)
@@ -76,7 +81,8 @@ export class TeacherAuthController {
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  logout(@Res({ passthrough: true }) res: Response) {
+  async logout(@Res({ passthrough: true }) res: Response, @Req() req: Request) {
+    await this.sessions.revoke(req.headers, TEACHER_COOKIE_NAME, Role.TEACHER);
     res.clearCookie(TEACHER_COOKIE_NAME, getTeacherCookieOptions(0));
     return { loggedOut: true };
   }

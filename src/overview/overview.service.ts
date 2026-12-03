@@ -264,13 +264,13 @@ export class OverviewService {
       classes,
       notices,
     ] = await Promise.all([
-      this.studentModel.find().lean<Student[]>().exec(),
-      this.teacherModel.find().lean<Teacher[]>().exec(),
-      this.moduleModel.find().lean<CourseModule[]>().exec(),
-      this.attendanceModel.find().lean<AttendanceRecord[]>().exec(),
-      this.transactionModel.find().lean<Transaction[]>().exec(),
-      this.onlineClassModel.find().lean<OnlineClass[]>().exec(),
-      this.noticeModel.find().lean<LeanNotice[]>().exec(),
+      this.studentModel.find({}, 'id fullName batch enrollmentDate status moduleIds').lean<Student[]>().exec(),
+      this.teacherModel.find({}, 'id fullName status').lean<Teacher[]>().exec(),
+      this.moduleModel.find({}, 'id fee status').lean<CourseModule[]>().exec(),
+      this.attendanceModel.find({ date: { $gte: toISODate(addDays(now, -13)), $lte: toISODate(now) } }, 'date status').lean<AttendanceRecord[]>().exec(),
+      this.findOverviewTransactions(now),
+      this.onlineClassModel.find({ status: ClassStatus.SCHEDULED, end: { $gte: toISODate(now) } }, 'id title classType hall moduleId teacherId batch start end link status').lean<OnlineClass[]>().exec(),
+      this.noticeModel.find({ status: NoticeStatus.PUBLISHED, publishDate: { $lte: toISODate(now) }, expiryDate: { $gte: toISODate(now) } }, 'id title description batches publishDate expiryDate priority status').lean<LeanNotice[]>().exec(),
     ]);
 
     const { summary, kpis, trends } = this.computeKpisAndTrends(
@@ -302,12 +302,12 @@ export class OverviewService {
     const now = new Date();
     const [students, teachers, modules, attendance, transactions, classes] =
       await Promise.all([
-        this.studentModel.find().lean<Student[]>().exec(),
-        this.teacherModel.find().lean<Teacher[]>().exec(),
-        this.moduleModel.find().lean<CourseModule[]>().exec(),
-        this.attendanceModel.find().lean<AttendanceRecord[]>().exec(),
-        this.transactionModel.find().lean<Transaction[]>().exec(),
-        this.onlineClassModel.find().lean<OnlineClass[]>().exec(),
+        this.studentModel.find({}, 'id fullName batch enrollmentDate status moduleIds').lean<Student[]>().exec(),
+        this.teacherModel.find({}, 'id fullName status').lean<Teacher[]>().exec(),
+        this.moduleModel.find({}, 'id fee status').lean<CourseModule[]>().exec(),
+        this.attendanceModel.find({ date: { $gte: toISODate(addDays(now, -13)), $lte: toISODate(now) } }, 'date status').lean<AttendanceRecord[]>().exec(),
+        this.findOverviewTransactions(now),
+        this.onlineClassModel.find({ status: ClassStatus.SCHEDULED, end: { $gte: toISODate(now) } }, 'id title classType hall moduleId teacherId batch start end link status').lean<OnlineClass[]>().exec(),
       ]);
 
     return this.computeKpisAndTrends(
@@ -325,11 +325,11 @@ export class OverviewService {
     const now = new Date();
     const [students, teachers, transactions, classes, notices] =
       await Promise.all([
-        this.studentModel.find().lean<Student[]>().exec(),
-        this.teacherModel.find().lean<Teacher[]>().exec(),
-        this.transactionModel.find().lean<Transaction[]>().exec(),
-        this.onlineClassModel.find().lean<OnlineClass[]>().exec(),
-        this.noticeModel.find().lean<LeanNotice[]>().exec(),
+        this.studentModel.find({}, 'id fullName batch enrollmentDate status moduleIds').lean<Student[]>().exec(),
+        this.teacherModel.find({}, 'id fullName status').lean<Teacher[]>().exec(),
+        this.findOverviewTransactions(now),
+        this.onlineClassModel.find({ status: ClassStatus.SCHEDULED, end: { $gte: toISODate(now) } }, 'id title classType hall moduleId teacherId batch start end link status').lean<OnlineClass[]>().exec(),
+        this.noticeModel.find({ status: NoticeStatus.PUBLISHED, publishDate: { $lte: toISODate(now) }, expiryDate: { $gte: toISODate(now) } }, 'id title description batches publishDate expiryDate priority status').lean<LeanNotice[]>().exec(),
       ]);
 
     return this.computeActivityFeeds(
@@ -340,6 +340,16 @@ export class OverviewService {
       classes,
       notices,
     );
+  }
+
+  private findOverviewTransactions(now: Date): Promise<Transaction[]> {
+    const firstMonth = buildMonths(6, now)[0].key;
+    return this.transactionModel.find({
+      $or: [
+        { date: { $gte: firstMonth + '-01' } },
+        { type: TxType.INCOME, category: 'Tuition fees' },
+      ],
+    }, 'id type category studentId amount date method description').lean<Transaction[]>().exec();
   }
 
   private computeKpisAndTrends(

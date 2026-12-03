@@ -624,6 +624,11 @@ export class NotificationsService {
     return { items, unreadCount };
   }
 
+  async getUnreadCount(user?: AuthenticatedUser): Promise<{ unreadCount: number }> {
+    const result = await this.getNotifications(user);
+    return { unreadCount: result.unreadCount };
+  }
+
   async create(dto: CreateNotificationDto): Promise<NotificationItem> {
     const id = `notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const created = await this.notificationModel.create({
@@ -812,6 +817,48 @@ export class NotificationsService {
     }
 
     return { updatedCount: modifiedCount + dynamicUnread.length };
+  }
+
+  async markAsUnread(
+    id: string,
+    user?: AuthenticatedUser,
+  ): Promise<{ id: string; read: false }> {
+    if (user?.role === Role.STUDENT) {
+      const { student } = await this.resolveStudentContext(user);
+      const ownerId = student?.id ?? user.sub;
+      await this.notificationModel.deleteOne({
+        id: `receipt_${ownerId}_${id}`,
+        isReceipt: true,
+      }).exec();
+      const existing = await this.notificationModel.findOne({ id }).lean<Notification>().exec();
+      if (existing && (existing.recipientId === ownerId || existing.recipientId === user.sub)) {
+        await this.notificationModel.updateOne({ id }, { $set: { read: false } }).exec();
+      }
+      return { id, read: false };
+    }
+
+    const existing = await this.notificationModel.findOne({ id }).lean<Notification>().exec();
+    if (!existing) throw new NotFoundException(`Notification "${id}" not found`);
+    await this.notificationModel.updateOne({ id }, { $set: { read: false } }).exec();
+    return { id, read: false };
+  }
+
+  async clearRead(user?: AuthenticatedUser): Promise<{ deletedCount: number }> {
+    if (user?.role === Role.STUDENT) {
+      const { student } = await this.resolveStudentContext(user);
+      const ownerIds = [student?.id, user.sub].filter(Boolean);
+      const result = await this.notificationModel.deleteMany({
+        read: true,
+        $or: [
+          { recipientId: { $in: ownerIds } },
+          { isReceipt: true, recipientId: { $in: ownerIds } },
+        ],
+      }).exec();
+      return { deletedCount: result.deletedCount ?? 0 };
+    }
+
+    const result = await this.notificationModel.deleteMany({ read: true }).exec();
+    return { deletedCount: result.deletedCount ?? 0 };
   }
 
   async remove(id: string): Promise<{ deleted: true; id: string }> {

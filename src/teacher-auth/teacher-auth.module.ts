@@ -9,8 +9,11 @@ import { TeacherJwtGuard } from './guards/teacher-jwt.guard.js';
 import { TeacherAuthController } from './teacher-auth.controller.js';
 import { TeacherAuthService } from './teacher-auth.service.js';
 
+import { AuthModule } from '../auth/auth.module.js';
+
 @Module({
   imports: [
+    AuthModule,
     ConfigModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],

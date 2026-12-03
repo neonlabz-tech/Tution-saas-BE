@@ -40,8 +40,11 @@ import { StudentJwtGuard } from './guards/student-jwt.guard.js';
 import { StudentAuthController } from './student-auth.controller.js';
 import { StudentAuthService } from './student-auth.service.js';
 
+import { AuthModule } from '../auth/auth.module.js';
+
 @Module({
   imports: [
+    AuthModule,
     ConfigModule,
     StudentsModule,
     NotificationsModule,
