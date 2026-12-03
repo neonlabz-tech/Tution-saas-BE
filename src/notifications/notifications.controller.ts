@@ -35,6 +35,14 @@ export class NotificationsController {
       : this.notificationsService.getNotifications();
   }
 
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
+  @Get('unread-count')
+  getUnreadCount(@CurrentUser() user?: AuthenticatedUser) {
+    return user
+      ? this.notificationsService.getUnreadCount(user)
+      : this.notificationsService.getUnreadCount();
+  }
+
   @Post()
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER)
   @HttpCode(HttpStatus.CREATED)
@@ -59,6 +67,25 @@ export class NotificationsController {
     return user
       ? this.notificationsService.markAsRead(id, user)
       : this.notificationsService.markAsRead(id);
+  }
+
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
+  @Patch(':id/unread')
+  markAsUnread(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return user
+      ? this.notificationsService.markAsUnread(id, user)
+      : this.notificationsService.markAsUnread(id);
+  }
+
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
+  @Delete('clear-read')
+  clearRead(@CurrentUser() user?: AuthenticatedUser) {
+    return user
+      ? this.notificationsService.clearRead(user)
+      : this.notificationsService.clearRead();
   }
 
   @Delete(':id')

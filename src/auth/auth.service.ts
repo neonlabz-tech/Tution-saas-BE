@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -383,7 +384,7 @@ export class AuthService implements OnModuleInit {
       role: user.role,
     };
 
-    const accessToken = await this.jwtService.signAsync(payload);
+    const accessToken = await this.jwtService.signAsync({ ...payload, jti: randomUUID() });
 
     return {
       accessToken,

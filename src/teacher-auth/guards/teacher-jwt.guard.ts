@@ -1,3 +1,4 @@
+import { extractCookieToken } from '../../auth/auth-cookie.js';
 import {
   type CanActivate,
   type ExecutionContext,
@@ -15,12 +16,15 @@ import { Role } from '../../enums/role.enum.js';
 import { User, type UserDocument } from '../../users/schemas/user.schema.js';
 import { TEACHER_COOKIE_NAME } from '../teacher-auth.service.js';
 
+import { SessionRevocationService, type SessionClaims } from '../../auth/session-revocation.service.js';
+
 @Injectable()
 export class TeacherJwtGuard implements CanActivate {
   constructor(
     @Inject(JwtService) private readonly jwtService: JwtService,
     @Inject(ConfigService) private readonly configService: ConfigService,
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
+    @Inject(SessionRevocationService) private readonly sessions: SessionRevocationService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -32,7 +36,7 @@ export class TeacherJwtGuard implements CanActivate {
 
     const cookieToken =
       request.cookies?.[TEACHER_COOKIE_NAME] ??
-      this.extractCookieToken(request.headers?.cookie);
+      extractCookieToken(request.headers?.cookie, TEACHER_COOKIE_NAME);
 
     const authHeader = request.headers?.authorization;
     const bearerToken =
@@ -48,7 +52,7 @@ export class TeacherJwtGuard implements CanActivate {
 
     try {
       const { jwtSecret } = getAuthConfig(this.configService);
-      const payload = await this.jwtService.verifyAsync<AuthenticatedUser>(
+      const payload = await this.jwtService.verifyAsync<AuthenticatedUser & SessionClaims>(
         token,
         { secret: jwtSecret },
       );
@@ -68,24 +72,14 @@ export class TeacherJwtGuard implements CanActivate {
         );
       }
 
+      if (await this.sessions.isRevoked(payload)) {
+        throw new UnauthorizedException('Session has been revoked');
+      }
       request.user = payload;
       return true;
     } catch (err) {
       if (err instanceof UnauthorizedException) throw err;
       throw new UnauthorizedException('Invalid or expired session token');
     }
-  }
-
-  private extractCookieToken(cookieHeader?: string): string | null {
-    if (!cookieHeader) return null;
-    const prefix = `${TEACHER_COOKIE_NAME}=`;
-    for (const part of cookieHeader.split(';')) {
-      const trimmed = part.trim();
-      if (trimmed.startsWith(prefix)) {
-        const value = trimmed.slice(prefix.length).trim();
-        return value ? decodeURIComponent(value) : null;
-      }
-    }
-    return null;
   }
 }

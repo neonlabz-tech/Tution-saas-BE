@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
@@ -99,7 +100,7 @@ export class TeacherAuthService {
       role: user.role,
     };
 
-    const accessToken = await this.jwtService.signAsync(payload, {
+    const accessToken = await this.jwtService.signAsync({ ...payload, jti: randomUUID() }, {
       secret: cfg.jwtSecret,
       expiresIn: '1d',
     });

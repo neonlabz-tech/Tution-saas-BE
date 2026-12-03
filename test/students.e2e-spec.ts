@@ -1,3 +1,8 @@
+import { Payment } from '../src/payments/schemas/payment.schema.js';
+import { User } from '../src/users/schemas/user.schema.js';
+import { Teacher } from '../src/teachers/schemas/teacher.schema.js';
+import { Notification } from '../src/notifications/schemas/notification.schema.js';
+import { MailService } from '../src/mail/mail.service.js';
 import {
   BadRequestException,
   type INestApplication,
@@ -34,7 +39,9 @@ describe('Students API HTTP Pipeline (e2e)', () => {
     sort: vi.fn().mockReturnThis(),
     skip: vi.fn().mockReturnThis(),
     limit: vi.fn().mockReturnThis(),
-    lean: vi.fn().mockResolvedValue(value),
+    lean: vi.fn().mockReturnThis(),
+    exec: vi.fn().mockResolvedValue(value),
+    then: (resolve: (result: T) => unknown) => Promise.resolve(value).then(resolve),
   });
 
   beforeAll(async () => {
@@ -100,6 +107,11 @@ describe('Students API HTTP Pipeline (e2e)', () => {
       imports: [EventEmitterModule.forRoot()],
       controllers: [StudentsController],
       providers: [
+        { provide: getModelToken(Payment.name), useValue: mockTransactionModel },
+        { provide: getModelToken(User.name), useValue: {} },
+        { provide: getModelToken(Teacher.name), useValue: {} },
+        { provide: getModelToken(Notification.name), useValue: {} },
+        { provide: MailService, useValue: {} },
         StudentsService,
         { provide: getModelToken(Student.name), useValue: mockStudentModel },
         { provide: getModelToken(Counter.name), useValue: mockCounterModel },
@@ -145,7 +157,7 @@ describe('Students API HTTP Pipeline (e2e)', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    await app?.close();
   });
 
   it('GET /api/students returns wrapped student list with financial summary', async () => {

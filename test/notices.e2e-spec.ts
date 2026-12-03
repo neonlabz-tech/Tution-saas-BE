@@ -1,3 +1,4 @@
+import { R2StorageService } from '../src/notices/r2-storage.service.js';
 import {
   type CanActivate,
   type ExecutionContext,
@@ -30,7 +31,7 @@ function matches(doc: Doc, filter: Doc): boolean {
   return Object.entries(filter).every(([key, cond]) => {
     if (key === '$and') return (cond as Doc[]).every((f) => matches(doc, f));
     if (key === '$or') return (cond as Doc[]).some((f) => matches(doc, f));
-    const value = doc[key];
+    const value = key === 'batches.0' ? doc.batches?.[0] : doc[key];
     if (cond instanceof RegExp) return typeof value === 'string' && cond.test(value);
     if (cond && typeof cond === 'object' && !Array.isArray(cond)) {
       return Object.entries(cond as Doc).every(([op, arg]) => {
@@ -39,6 +40,7 @@ function matches(doc: Doc, filter: Doc): boolean {
           case '$gte': return value >= arg;
           case '$lt': return value < arg;
           case '$lte': return value <= arg;
+          case '$exists': return (value !== undefined) === arg;
           case '$size': return Array.isArray(value) && value.length === arg;
           default: throw new Error(`Unsupported operator ${op}`);
         }
@@ -143,7 +145,7 @@ class FakeAuthGuard implements CanActivate {
   canActivate(ctx: ExecutionContext): boolean {
     const req = ctx.switchToHttp().getRequest();
     const role = req.headers['x-test-role'];
-    if (role) req.user = { sub: 'USR-001', email: 't@test.lk', fullName: 'Tester', role };
+    if (role) req.user = { sub: role === 'teacher' ? 'USR-TEACHER' : 'USR-001', email: 't@test.lk', fullName: 'Tester', role };
     return true;
   }
 }
@@ -179,6 +181,7 @@ describe('Notices API (e2e, in-memory DB)', () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [NoticesController],
       providers: [
+        { provide: R2StorageService, useValue: {} },
         NoticesService,
         Reflector,
         { provide: getModelToken(Notice.name), useValue: store.model },
@@ -270,7 +273,7 @@ describe('Notices API (e2e, in-memory DB)', () => {
 
   /* ---------------- Roles ---------------- */
 
-  it.each(['student', 'teacher'])('POST/PATCH/DELETE are forbidden for %s', async (role) => {
+  it.each(['student', 'teacher'])('POST to all batches and edits to an admin notice are forbidden for %s', async (role) => {
     await http().post('/api/notices').set(asAdmin).send(body());
     const headers = { 'x-test-role': role };
 
