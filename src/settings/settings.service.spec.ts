@@ -72,7 +72,7 @@ describe('SettingsService', () => {
         { provide: getModelToken(User.name), useValue: userModel },
         {
           provide: ConfigService,
-          useValue: { get: vi.fn() },
+          useValue: { get: vi.fn((key: string) => key === 'JWT_SECRET' ? 'settings-test-secret' : undefined) },
         },
         {
           provide: StorageService,

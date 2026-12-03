@@ -7,11 +7,16 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
+import { InjectModel } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import { User } from '../../users/schemas/user.schema.js';
 import { JwtService } from '@nestjs/jwt';
 import { getAuthConfig } from '../../config/auth.config.js';
 import type { AuthenticatedUser } from '../../decorators/current-user.decorator.js';
 import { IS_PUBLIC_KEY } from '../../decorators/public.decorator.js';
 import { AUTH_COOKIE_NAME, extractCookieToken } from '../auth-cookie.js';
+
+import { SessionRevocationService, type SessionClaims } from '../session-revocation.service.js';
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -19,6 +24,8 @@ export class JwtAuthGuard implements CanActivate {
     @Inject(JwtService) private readonly jwtService: JwtService,
     @Inject(Reflector) private readonly reflector: Reflector,
     @Inject(ConfigService) private readonly configService: ConfigService,
+    @InjectModel(User.name) private readonly userModel: Model<User>,
+    @Inject(SessionRevocationService) private readonly sessions: SessionRevocationService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -53,10 +60,24 @@ export class JwtAuthGuard implements CanActivate {
 
     try {
       const { jwtSecret } = getAuthConfig(this.configService);
-      const payload = await this.jwtService.verifyAsync<AuthenticatedUser>(
+      const payload = await this.jwtService.verifyAsync<AuthenticatedUser & SessionClaims>(
         token,
         { secret: jwtSecret },
       );
+      if (typeof payload.sub !== 'string' || !payload.sub || !payload.role) {
+        throw new UnauthorizedException();
+      }
+      const account = await this.userModel.exists({
+        id: payload.sub,
+        role: payload.role,
+        isActive: true,
+      }).exec();
+      if (!account) {
+        throw new UnauthorizedException();
+      }
+      if (await this.sessions.isRevoked(payload)) {
+        throw new UnauthorizedException('Session has been revoked');
+      }
       request.user = payload;
       return true;
     } catch {

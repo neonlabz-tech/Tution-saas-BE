@@ -90,7 +90,19 @@ export class StorageService {
       throw new BadRequestException('No file provided for upload');
     }
 
-    const ext = this.getExtension(file.originalname, file.mimetype);
+    const ext = this.getExtension(file.originalname, file.mimetype).toLowerCase();
+    const mimeByExtension: Record<string, string> = {
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      png: 'image/png',
+      webp: 'image/webp',
+    };
+    const imageMime = mimeByExtension[ext];
+    const isImage = typeof imageMime === 'string' && this.isSupportedImage(file.buffer, imageMime);
+    if (!isImage && !this.isSupportedDocument(file.buffer, ext)) {
+      throw new BadRequestException('File contents do not match a supported upload type');
+    }
+    const storedMime = isImage ? imageMime : 'application/octet-stream';
     const key = `${folder}/${Date.now()}-${randomUUID()}.${ext}`;
 
     try {
@@ -99,7 +111,8 @@ export class StorageService {
           Bucket: this.bucketName,
           Key: key,
           Body: file.buffer,
-          ContentType: file.mimetype || 'application/octet-stream',
+          ContentType: storedMime,
+          ContentDisposition: isImage ? undefined : 'attachment',
         }),
       );
 
@@ -111,7 +124,7 @@ export class StorageService {
         key,
         bucket: this.bucketName,
         size: file.size,
-        mimeType: file.mimetype,
+        mimeType: storedMime,
       };
     } catch (err) {
       this.logger.error(`Failed to upload file to R2 key ${key}:`, err);
@@ -150,6 +163,12 @@ export class StorageService {
     }
 
     const buffer = Buffer.from(rawBase64, 'base64');
+    if (!/^[A-Za-z0-9_-]+$/.test(filenamePrefix) || buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+      throw new BadRequestException('Invalid image or file name');
+    }
+    if (!this.isSupportedImage(buffer, mimeType)) {
+      throw new BadRequestException('Invalid or unsupported image type');
+    }
     const ext = this.mimeToExtension(mimeType);
     const key = `${folder}/${filenamePrefix}-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`;
 
@@ -184,13 +203,15 @@ export class StorageService {
   /**
    * Delete an object from Cloudflare R2 by key or full URL.
    */
+  getObjectKey(keyOrUrl: string): string {
+    const publicPrefix = this.publicUrl + '/';
+    return keyOrUrl.startsWith(publicPrefix) ? keyOrUrl.slice(publicPrefix.length) : keyOrUrl;
+  }
+
   async deleteFile(keyOrUrl: string): Promise<boolean> {
     if (!this.s3Client) return false;
 
-    let key = keyOrUrl;
-    if (key.startsWith(this.publicUrl)) {
-      key = key.replace(`${this.publicUrl}/`, '');
-    }
+    const key = this.getObjectKey(keyOrUrl);
 
     try {
       await this.s3Client.send(
@@ -205,6 +226,27 @@ export class StorageService {
       this.logger.warn(`Failed to delete object from R2: ${key}`, err);
       return false;
     }
+  }
+
+  private isSupportedDocument(buffer: Buffer, extension: string): boolean {
+    if (extension === 'pdf') return buffer.toString('ascii', 0, 5) === '%PDF-';
+    if (extension === 'doc') {
+      return buffer.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'));
+    }
+    if (extension === 'zip' || extension === 'docx') {
+      const magic = buffer.subarray(0, 4).toString('hex');
+      return magic === '504b0304' || magic === '504b0506';
+    }
+    return false;
+  }
+
+  private isSupportedImage(buffer: Buffer, mimeType: string): boolean {
+    const imageSignatures: Record<string, boolean> = {
+      'image/png': buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')),
+      'image/jpeg': buffer.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')),
+      'image/webp': buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP',
+    };
+    return imageSignatures[mimeType] === true;
   }
 
   private getExtension(filename: string, mimetype?: string): string {

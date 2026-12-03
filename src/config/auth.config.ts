@@ -26,10 +26,13 @@ export function getAuthConfig(
     configService.get<string>('AUTH_PASSWORD_MIN_LENGTH') ?? 8,
   );
 
+  const jwtSecret = configService.get<string>('JWT_SECRET');
+  if (!jwtSecret?.trim()) {
+    throw new Error('JWT_SECRET must be configured');
+  }
+
   return {
-    jwtSecret:
-      configService.get<string>('JWT_SECRET') ||
-      'eduflow-dev-jwt-secret-change-in-prod',
+    jwtSecret,
     jwtExpiresIn: configService.get<string>('JWT_EXPIRES_IN') || '7d',
     bcryptSaltRounds:
       Number.isFinite(saltRoundsRaw) && saltRoundsRaw >= 4 ? saltRoundsRaw : 10,

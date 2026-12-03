@@ -119,6 +119,7 @@ describe('AuthService', () => {
 
       expect(userDoc.save).toHaveBeenCalled();
       expect(jwtService.signAsync).toHaveBeenCalledWith({
+        jti: expect.any(String),
         sub: 'USR-001',
         email: 'amara@brightfuture.lk',
         fullName: 'Amara Perera',

@@ -200,10 +200,6 @@ export class MailService {
     `;
 
     try {
-      this.logger.log(
-        `[STUDENT REGISTRATION CREDENTIALS] Email: ${payload.email} | ID: ${payload.studentId} | Password: ${payload.temporaryPassword || '(not set)'} | Portal: ${studentLoginUrl}`,
-      );
-
       await this.deliverEmail({
         to: payload.email,
         fullName: payload.fullName,
@@ -217,9 +213,7 @@ export class MailService {
       );
     } catch (err) {
       this.logger.warn(
-        `Could not send registration email via Resend to ${payload.email}: ${err}. ` +
-          `Notice: If using the free Resend test domain (onboarding@resend.dev), Resend strictly permits delivery ONLY to kajaluxmyneonlabz@gmail.com. ` +
-          `Credentials for ${payload.email}: Student ID: ${payload.studentId}, Password: ${payload.temporaryPassword}, Login: ${studentLoginUrl}`,
+        'Could not send student registration email',
       );
       throw err;
     }
@@ -297,10 +291,6 @@ export class MailService {
       this.configService.get<string>('FRONTEND_URL') || 'http://localhost:5714'
     ).replace(/\/+$/, '');
     const loginUrl = `${frontendUrl}/teacher/login`;
-
-    this.logger.log(
-      `[TEACHER REGISTRATION CREDENTIALS] Email: ${options.to} | ID: ${options.teacherId} | Password: ${options.temporaryPassword} | Portal: ${loginUrl}`,
-    );
 
     const subject = `Welcome to ${instituteName} — Teacher Portal Account (${options.teacherId})`;
     const text = [

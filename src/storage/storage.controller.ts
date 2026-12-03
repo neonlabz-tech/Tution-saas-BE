@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Inject,
+  ForbiddenException,
   Post,
   Query,
   UploadedFile,
@@ -11,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { CurrentUser, type AuthenticatedUser } from '../decorators/current-user.decorator.js';
 import { AllowedRoles } from '../decorators/roles.decorator.js';
 import { Role } from '../enums/role.enum.js';
 import {
@@ -46,56 +48,53 @@ export class StorageController {
       limits: {
         fileSize: 10 * 1024 * 1024, // 10 MB max
       },
-      fileFilter: (_req, file, cb) => {
-        if (
-          !file.mimetype.match(
-            /\/(jpg|jpeg|png|webp|svg\+xml|pdf|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document|vnd\.ms-powerpoint|vnd\.openxmlformats-officedocument\.presentationml\.presentation|vnd\.ms-excel|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|csv|plain|zip|x-zip-compressed|octet-stream)$/i,
-          ) &&
-          !file.originalname.match(
-            /\.(pdf|docx?|pptx?|xlsx?|csv|txt|zip|png|jpe?g|webp)$/i,
-          )
-        ) {
-          cb(
-            new BadRequestException(
-              'Unsupported file type. Please upload a PDF, Word, PowerPoint, Excel, CSV, TXT, ZIP archive, or image.',
-            ),
-            false,
-          );
-        } else {
-          cb(null, true);
-        }
-      },
     }),
   )
   async uploadFile(
+    @CurrentUser() user: AuthenticatedUser,
     @UploadedFile() file: UploadedImageFile,
     @Body('folder') folder?: string,
   ): Promise<UploadResult> {
     if (!file) {
       throw new BadRequestException('File is required');
     }
-    return this.storageService.uploadFile(file, folder || 'uploads');
+    return this.storageService.uploadFile(file, this.uploadFolder(user, folder));
   }
 
   @Post('upload-base64')
-  async uploadBase64(@Body() dto: UploadBase64Dto): Promise<UploadResult> {
+  async uploadBase64(@CurrentUser() user: AuthenticatedUser, @Body() dto: UploadBase64Dto): Promise<UploadResult> {
     if (!dto.base64) {
       throw new BadRequestException('base64 string is required');
     }
     return this.storageService.uploadBase64(
       dto.base64,
-      dto.folder || 'uploads',
+      this.uploadFolder(user, dto.folder),
       dto.prefix || 'image',
     );
   }
 
+  private ownerPrefix(user: AuthenticatedUser): string {
+    return 'user-uploads/' + Buffer.from(user.sub).toString('base64url') + '/';
+  }
+
+  private uploadFolder(user: AuthenticatedUser, folder = 'uploads'): string {
+    if (typeof folder !== 'string' || !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(folder)) {
+      throw new BadRequestException('Invalid storage folder');
+    }
+    return this.ownerPrefix(user) + folder;
+  }
+
   @Delete()
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER)
-  async deleteFile(@Query('key') key: string) {
-    if (!key) {
+  async deleteFile(@CurrentUser() user: AuthenticatedUser, @Query('key') key: string) {
+    if (typeof key !== 'string' || !key) {
       throw new BadRequestException('key query parameter is required');
     }
-    const success = await this.storageService.deleteFile(key);
+    const objectKey = this.storageService.getObjectKey(key);
+    if (user.role === Role.TEACHER && !objectKey.startsWith(this.ownerPrefix(user))) {
+      throw new ForbiddenException('Storage object is outside your upload scope');
+    }
+    const success = await this.storageService.deleteFile(objectKey);
     return { success, message: success ? 'File deleted' : 'File not found' };
   }
 }

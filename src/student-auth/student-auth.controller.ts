@@ -1,3 +1,5 @@
+import { SessionRevocationService } from '../auth/session-revocation.service.js';
+import { Role } from '../enums/role.enum.js';
 import {
   Body,
   Controller,
@@ -8,10 +10,11 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   Res,
   UseGuards,
 } from '@nestjs/common';
-import type { CookieOptions, Response } from 'express';
+import type { CookieOptions, Request, Response } from 'express';
 import {
   type AuthenticatedUser,
   CurrentUser,
@@ -44,16 +47,13 @@ export function getStudentCookieOptions(maxAgeMs = STUDENT_COOKIE_MAX_AGE): Cook
 @Public()
 @Controller('student-auth')
 export class StudentAuthController {
-  constructor(private readonly studentAuthService: StudentAuthService) {}
+  constructor(private readonly studentAuthService: StudentAuthService,
+    private readonly sessions: SessionRevocationService,
+  ) {}
 
   @Get('registration-options')
   async getRegistrationOptions() {
     return this.studentAuthService.getRegistrationOptions();
-  }
-
-  @Get('check-account')
-  async checkAccount(@Query('email') email: string) {
-    return this.studentAuthService.checkAccount(email);
   }
 
   @Post('register')
@@ -75,6 +75,16 @@ export class StudentAuthController {
       getStudentCookieOptions(STUDENT_COOKIE_MAX_AGE),
     );
     return result;
+  }
+
+  @UseGuards(StudentJwtGuard)
+  @Get('check-account')
+  async checkAccount(@CurrentUser() user: AuthenticatedUser, @Query('email') email: string) {
+    if (email?.trim().toLowerCase() !== user.email.toLowerCase()) {
+      return { exists: false, mustChangePassword: false };
+    }
+    const account = await this.studentAuthService.me(user.sub);
+    return { exists: true, mustChangePassword: Boolean(account.mustChangePassword) };
   }
 
   @UseGuards(StudentJwtGuard)
@@ -122,7 +132,8 @@ export class StudentAuthController {
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  logout(@Res({ passthrough: true }) res: Response) {
+  async logout(@Res({ passthrough: true }) res: Response, @Req() req: Request) {
+    await this.sessions.revoke(req.headers, STUDENT_COOKIE_NAME, Role.STUDENT);
     res.clearCookie(STUDENT_COOKIE_NAME, getStudentCookieOptions(0));
     return { loggedOut: true };
   }

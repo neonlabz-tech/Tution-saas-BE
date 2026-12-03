@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -138,26 +139,6 @@ export class StudentAuthService {
     return { batches, modules };
   }
 
-  async checkAccount(
-    email: string,
-  ): Promise<{ exists: boolean; mustChangePassword: boolean }> {
-    const cleanEmail = (email || '').trim().toLowerCase();
-    if (!cleanEmail) {
-      return { exists: false, mustChangePassword: false };
-    }
-    const user = await this.userModel
-      .findOne({ email: cleanEmail, role: Role.STUDENT })
-      .lean<User>()
-      .exec();
-    if (!user) {
-      return { exists: false, mustChangePassword: false };
-    }
-    return {
-      exists: true,
-      mustChangePassword: Boolean(user.mustChangePassword),
-    };
-  }
-
   async register(
     dto: StudentRegisterDto,
   ): Promise<{ message: string; studentId: string }> {
@@ -278,7 +259,7 @@ export class StudentAuthService {
       role: user.role,
     };
 
-    const accessToken = await this.jwtService.signAsync(payload, {
+    const accessToken = await this.jwtService.signAsync({ ...payload, jti: randomUUID() }, {
       secret: cfg.jwtSecret,
       expiresIn: '1d',
     });

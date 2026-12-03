@@ -25,19 +25,17 @@ async function bootstrap() {
     instrument: ObserveInstrument,
   });
   const allowedOrigins = [
-    ...(process.env.CORS_ORIGINS ?? 'https://tution-saas-fe.vercel.app,http://localhost:3000,http://localhost:3001')
-      .split(',')
-      .map((origin) => origin.trim())
-      .filter(Boolean),
+    ...(process.env.CORS_ORIGINS ?? 'https://tution-saas-fe.vercel.app').split(','),
     process.env.FRONTEND_URL,
-    'http://localhost:5714',
-    'http://localhost:5173',
-    'http://127.0.0.1:5714',
-    'http://127.0.0.1:5173',
-    'http://localhost:4000',
-    'http://localhost:3000',
-    'http://localhost:3001',
-  ].filter(Boolean) as string[];
+  ].map((origin) => origin?.trim()).filter(Boolean);
+
+  if (process.env.NODE_ENV !== 'production') {
+    for (const host of ['localhost', '127.0.0.1']) {
+      for (const port of [3000, 3001, 4000, 5173, 5714]) {
+        allowedOrigins.push('http://' + host + ':' + port);
+      }
+    }
+  }
 
   app.enableCors({
     origin: (
@@ -46,9 +44,7 @@ async function bootstrap() {
     ) => {
       if (
         !origin ||
-        allowedOrigins.includes(origin) ||
-        allowedOrigins.some((allowed) => origin.startsWith(allowed)) ||
-        process.env.NODE_ENV !== 'production'
+        allowedOrigins.includes(origin)
       ) {
         callback(null, true);
       } else {

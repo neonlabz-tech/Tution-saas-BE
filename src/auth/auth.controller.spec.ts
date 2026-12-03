@@ -4,6 +4,8 @@ import { Role } from '../enums/role.enum.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 
+import { SessionRevocationService } from './session-revocation.service.js';
+
 describe('AuthController', () => {
   let controller: AuthController;
   let service: Record<string, ReturnType<typeof vi.fn>>;
@@ -22,7 +24,10 @@ describe('AuthController', () => {
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AuthController],
-      providers: [{ provide: AuthService, useValue: service }],
+      providers: [
+        { provide: AuthService, useValue: service },
+        { provide: SessionRevocationService, useValue: { revoke: vi.fn() } },
+      ],
     }).compile();
 
     controller = module.get<AuthController>(AuthController);
@@ -75,7 +80,7 @@ describe('AuthController', () => {
     service.changePassword.mockResolvedValue({ updated: true });
 
     expect(await controller.getMe(user)).toEqual({ id: 'USR-001' });
-    expect(controller.logout(res)).toEqual({ loggedOut: true });
+    expect(await controller.logout(res, { headers: {} } as Parameters<AuthController['logout']>[1])).toEqual({ loggedOut: true });
     expect(res.clearCookie).toHaveBeenCalledTimes(1);
     expect(
       await controller.changePassword(user, {

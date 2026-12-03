@@ -1,3 +1,4 @@
+import { SessionRevocationService } from './session-revocation.service.js';
 import {
   Body,
   Controller,
@@ -7,9 +8,10 @@ import {
   Inject,
   Patch,
   Post,
+  Req,
   Res,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import {
   type AuthenticatedUser,
   CurrentUser,
@@ -33,6 +35,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto.js';
 export class AuthController {
   constructor(
     @Inject(AuthService) private readonly authService: AuthService,
+    @Inject(SessionRevocationService) private readonly sessions: SessionRevocationService,
   ) {}
 
   @Public()
@@ -81,7 +84,8 @@ export class AuthController {
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  logout(@Res({ passthrough: true }) res: Response) {
+  async logout(@Res({ passthrough: true }) res: Response, @Req() req: Request) {
+    await this.sessions.revoke(req.headers, AUTH_COOKIE_NAME);
     res.clearCookie(AUTH_COOKIE_NAME, getAuthCookieOptions());
     return this.authService.logout();
   }
