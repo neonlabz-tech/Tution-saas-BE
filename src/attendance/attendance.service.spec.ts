@@ -177,6 +177,36 @@ describe('AttendanceService', () => {
       expect(res.alreadyMarked).toBe(true);
       expect(res.existingAttendance).toBeDefined();
     });
+
+    it('includes paymentMonth, currentMonth, and last month pending balance in QR verification', async () => {
+      studentModel.findOne.mockReturnValue(
+        mockQuery({ ...mockStudent, enrollmentDate: '2026-10-05' }),
+      );
+      moduleModel.find.mockReturnValue(mockQuery([{ fee: 15000 }]));
+      transactionModel.find.mockReturnValue(
+        mockQuery([
+          { amount: 5000, date: '2026-11-12' },
+          { amount: 2000, date: '2026-12-02' },
+        ]),
+      );
+      attendanceModel.findOne.mockReturnValue(mockQuery(null));
+
+      const res = await service.verifyQr({
+        code: 'EDUFLOW:ref_abc123',
+        date: '2026-12-04',
+      });
+
+      expect(res.student.paymentMonth).toBe('2026-12');
+      expect(res.student.currentMonthFee).toBe(15000);
+      expect(res.student.currentMonthPaid).toBe(2000);
+      expect(res.student.currentMonthPending).toBe(13000);
+      expect(res.student.lastMonth).toBe('2026-11');
+      expect(res.student.previousMonthFee).toBe(15000);
+      expect(res.student.lastMonthPaid).toBe(5000);
+      expect(res.student.lastMonthPending).toBe(10000);
+      expect(res.student.enrolledLastMonth).toBe(true);
+      expect(res.student.totalMonthlyOutstanding).toBe(23000);
+    });
   });
 
   describe('markQrAttendance', () => {
@@ -444,6 +474,27 @@ describe('AttendanceService', () => {
       // Verify each student appears only once
       const studentIds = res.rows.map((r) => r.student.id);
       expect(studentIds).toEqual(['STU-2026-002', 'STU-2026-003']);
+    });
+
+    it('keeps real database modules whose generated ID has hex characters (mod_178fd66f)', async () => {
+      const realHexMod = { id: 'mod_178fd66f', name: 'Maths', code: 'MATH-002' };
+      const enrolledStudent = {
+        ...mockStudent,
+        id: 'STU-2026-010',
+        moduleIds: ['mod_178fd66f'],
+      };
+      studentModel.find.mockReturnValue(mockQuery([enrolledStudent]));
+      moduleModel.find.mockReturnValue(mockQuery([realHexMod]));
+      attendanceModel.find.mockReturnValue(mockQuery([]));
+
+      const res = await service.getDailyRoster({
+        date: '2026-12-04',
+        moduleId: 'mod_178fd66f',
+      });
+
+      expect(res.totalEntries).toBe(1);
+      expect(res.rows[0].student.id).toBe('STU-2026-010');
+      expect(res.rows[0].module).toEqual({ id: 'mod_178fd66f', name: 'Maths', code: 'MATH-002' });
     });
   });
 
