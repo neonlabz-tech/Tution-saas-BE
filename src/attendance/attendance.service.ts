@@ -49,6 +49,16 @@ export interface VerifyQrResponse {
     paidTotal: number;
     outstanding: number;
     paymentStatus: 'paid' | 'partial' | 'unpaid';
+    paymentMonth: string;
+    currentMonthFee: number;
+    currentMonthPaid: number;
+    currentMonthPending: number;
+    lastMonth: string;
+    previousMonthFee: number;
+    lastMonthPaid: number;
+    lastMonthPending: number;
+    enrolledLastMonth: boolean;
+    totalMonthlyOutstanding: number;
   };
   enrolledInModule?: boolean;
   alreadyMarked?: boolean;
@@ -351,8 +361,8 @@ export class AttendanceService {
       );
     }
 
-    const paymentBalance = await this.computeStudentPaymentBalance(student);
     const today = dto.date ?? new Date().toISOString().slice(0, 10);
+    const paymentBalance = await this.computeStudentPaymentBalance(student, today);
     let enrolledInModule: boolean | undefined = undefined;
     let alreadyMarked: boolean | undefined = undefined;
     let existingAttendance: AttendanceRecord | undefined = undefined;
@@ -457,14 +467,42 @@ export class AttendanceService {
     };
   }
 
+  private getMonthBounds(referenceDate: string): {
+    currentMonth: string;
+    lastMonth: string;
+  } {
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(referenceDate)
+      ? referenceDate
+      : new Date().toISOString().slice(0, 10);
+    const year = Number(cleanDate.slice(0, 4));
+    const month = Number(cleanDate.slice(5, 7));
+    const lastYear = month === 1 ? year - 1 : year;
+    const lastMon = month === 1 ? 12 : month - 1;
+    const currentMonth = `${year}-${String(month).padStart(2, '0')}`;
+    const lastMonth = `${lastYear}-${String(lastMon).padStart(2, '0')}`;
+    return { currentMonth, lastMonth };
+  }
+
   private async computeStudentPaymentBalance(
-    student: Pick<Student, 'id' | 'moduleIds'>,
+    student: Pick<Student, 'id' | 'moduleIds' | 'enrollmentDate'>,
+    referenceDate = new Date().toISOString().slice(0, 10),
   ): Promise<{
     feeTotal: number;
     paidTotal: number;
     outstanding: number;
     paymentStatus: 'paid' | 'partial' | 'unpaid';
+    paymentMonth: string;
+    currentMonthFee: number;
+    currentMonthPaid: number;
+    currentMonthPending: number;
+    lastMonth: string;
+    previousMonthFee: number;
+    lastMonthPaid: number;
+    lastMonthPending: number;
+    enrolledLastMonth: boolean;
+    totalMonthlyOutstanding: number;
   }> {
+    const { currentMonth, lastMonth } = this.getMonthBounds(referenceDate);
     const [enrolledModules, tuitionTransactions] = await Promise.all([
       student.moduleIds?.length
         ? this.moduleModel
@@ -479,8 +517,8 @@ export class AttendanceService {
           type: TxType.INCOME,
           category: 'Tuition fees',
         })
-        .select('amount')
-        .lean<Array<Pick<Transaction, 'amount'>>>()
+        .select('amount date')
+        .lean<Array<Pick<Transaction, 'amount' | 'date'>>>()
         .exec(),
     ]);
 
@@ -493,11 +531,36 @@ export class AttendanceService {
     const paymentStatus: 'paid' | 'partial' | 'unpaid' =
       outstanding <= 0 ? 'paid' : paidTotal > 0 ? 'partial' : 'unpaid';
 
+    const enrolledLastMonth =
+      !student.enrollmentDate || student.enrollmentDate.slice(0, 7) <= lastMonth;
+    const previousMonthFee = enrolledLastMonth ? feeTotal : 0;
+    const lastMonthPaid = tuitionTransactions
+      .filter((tx) => typeof tx.date === 'string' && tx.date.startsWith(lastMonth))
+      .reduce((sum, tx) => sum + (tx.amount ?? 0), 0);
+    const lastMonthPending = Math.max(0, previousMonthFee - lastMonthPaid);
+
+    const currentMonthFee = feeTotal;
+    const currentMonthPaid = tuitionTransactions
+      .filter((tx) => typeof tx.date === 'string' && tx.date.startsWith(currentMonth))
+      .reduce((sum, tx) => sum + (tx.amount ?? 0), 0);
+    const currentMonthPending = Math.max(0, currentMonthFee - currentMonthPaid);
+    const totalMonthlyOutstanding = lastMonthPending + currentMonthPending;
+
     return {
       feeTotal,
       paidTotal,
       outstanding,
       paymentStatus,
+      paymentMonth: currentMonth,
+      currentMonthFee,
+      currentMonthPaid,
+      currentMonthPending,
+      lastMonth,
+      previousMonthFee,
+      lastMonthPaid,
+      lastMonthPending,
+      enrolledLastMonth,
+      totalMonthlyOutstanding,
     };
   }
 
@@ -690,8 +753,27 @@ export class AttendanceService {
     });
   }
 
+  private async resolveModuleFilterIds(moduleId: string): Promise<string[]> {
+    const escaped = this.escapeRegex(moduleId);
+    const query = this.moduleModel.findOne?.({
+      $or: [
+        { id: moduleId },
+        { id: new RegExp(`^${escaped}$`, 'i') },
+        { code: new RegExp(`^${escaped}$`, 'i') },
+      ],
+    });
+    const mod = query ? await query.lean<CourseModule>().exec().catch(() => null) : null;
+    return [...new Set([moduleId, mod?.id, mod?.code].filter((v): v is string => Boolean(v)))];
+  }
+
   async getDailyRoster(query: DailyRosterQueryDto): Promise<DailyRosterResponse> {
     const date = query.date ?? new Date().toISOString().slice(0, 10);
+
+    const moduleFilterIds =
+      query.moduleId && query.moduleId !== 'all'
+        ? await this.resolveModuleFilterIds(query.moduleId)
+        : [];
+    const moduleFilterSet = new Set(moduleFilterIds.map((v) => v.toLowerCase()));
 
     const studentFilter: Record<string, unknown> = {
       status: { $in: ['active', 'pending'] },
@@ -702,8 +784,8 @@ export class AttendanceService {
     if (query.studentId && query.studentId !== 'all') {
       studentFilter.id = query.studentId;
     }
-    if (query.moduleId && query.moduleId !== 'all') {
-      studentFilter.moduleIds = query.moduleId;
+    if (moduleFilterIds.length > 0) {
+      studentFilter.moduleIds = { $in: moduleFilterIds };
     }
     const searchTerm = (query.q || query.search)?.trim();
     let matchingModuleIds: string[] = [];
@@ -748,8 +830,8 @@ export class AttendanceService {
     }
 
     const attFilter: Record<string, unknown> = { date };
-    if (query.moduleId && query.moduleId !== 'all') {
-      attFilter.moduleId = query.moduleId;
+    if (moduleFilterIds.length > 0) {
+      attFilter.moduleId = { $in: moduleFilterIds };
     }
     const records = await this.attendanceModel.find(attFilter).lean<AttendanceRecord[]>().exec();
     const recordMap = new Map<string, AttendanceRecord>(records.map((r) => [r.id, r]));
@@ -768,12 +850,12 @@ export class AttendanceService {
 
       const validModules: CourseModule[] = [];
       for (const mid of student.moduleIds || []) {
-        if (!isAllModules && query.moduleId && mid !== query.moduleId && mid.toLowerCase() !== query.moduleId.toLowerCase()) {
+        if (!isAllModules && moduleFilterSet.size > 0 && !moduleFilterSet.has(mid.toLowerCase())) {
           continue;
         }
 
-        const isHexOrphan = /^[0-9a-f]{6,}$/i.test(mid.replace(/^mod_/i, ''));
         let mod = moduleMap.get(mid) ?? moduleMap.get(mid.toLowerCase());
+        const isKnownRealModule = Boolean(mod);
         if (!mod) {
           const lower = mid.toLowerCase();
           const knownName = KNOWN_MODULE_NAMES[lower] ?? KNOWN_MODULE_NAMES[mid.replace(/^mod_/i, '').toLowerCase()];
@@ -786,6 +868,7 @@ export class AttendanceService {
           }
         }
 
+        const isHexOrphan = !isKnownRealModule && /^[0-9a-f]{6,}$/i.test(mid.replace(/^mod_/i, ''));
         if (mod && !isHexOrphan) {
           const resolvedName = this.formatModuleName(mod.name || mod.id, mod.code);
           validModules.push({
@@ -886,18 +969,23 @@ export class AttendanceService {
     const studentFilter: Record<string, unknown> = {
       status: { $in: ['active', 'pending'] },
     };
+    const bulkModuleIds =
+      dto.moduleId && dto.moduleId !== 'all'
+        ? await this.resolveModuleFilterIds(dto.moduleId)
+        : [];
+    const bulkModuleSet = new Set(bulkModuleIds.map((v) => v.toLowerCase()));
     if (dto.batch && dto.batch !== 'all') {
       studentFilter.batch = dto.batch;
     }
-    if (dto.moduleId && dto.moduleId !== 'all') {
-      studentFilter.moduleIds = dto.moduleId;
+    if (bulkModuleIds.length > 0) {
+      studentFilter.moduleIds = { $in: bulkModuleIds };
     }
 
     const students = await this.studentModel.find(studentFilter).lean<Student[]>().exec();
 
     const attFilter: Record<string, unknown> = { date };
-    if (dto.moduleId && dto.moduleId !== 'all') {
-      attFilter.moduleId = dto.moduleId;
+    if (bulkModuleIds.length > 0) {
+      attFilter.moduleId = { $in: bulkModuleIds };
     }
 
     const existing = await this.attendanceModel.find(attFilter, { id: 1 }).lean<AttendanceRecord[]>().exec();
@@ -914,7 +1002,7 @@ export class AttendanceService {
 
     for (const student of students) {
       for (const mid of student.moduleIds) {
-        if (dto.moduleId && dto.moduleId !== 'all' && mid !== dto.moduleId) {
+        if (bulkModuleSet.size > 0 && !bulkModuleSet.has(mid.toLowerCase())) {
           continue;
         }
         const key = `att_${student.id}_${mid}_${date}`;
@@ -953,6 +1041,10 @@ export class AttendanceService {
     const from = query.from ?? defaultRange.from;
     const to = query.to ?? defaultRange.to;
 
+    const summaryModuleIds =
+      query.moduleId && query.moduleId !== 'all'
+        ? await this.resolveModuleFilterIds(query.moduleId)
+        : [];
     const studentFilter: Record<string, unknown> = {};
     if (query.batch && query.batch !== 'all') {
       studentFilter.batch = query.batch;
@@ -960,8 +1052,8 @@ export class AttendanceService {
     if (query.studentId && query.studentId !== 'all') {
       studentFilter.id = query.studentId;
     }
-    if (query.moduleId && query.moduleId !== 'all') {
-      studentFilter.moduleIds = query.moduleId;
+    if (summaryModuleIds.length > 0) {
+      studentFilter.moduleIds = { $in: summaryModuleIds };
     }
     const searchTerm = (query.q || query.search)?.trim();
     let matchingModuleIds: string[] = [];
@@ -995,8 +1087,8 @@ export class AttendanceService {
     const attFilter: Record<string, unknown> = {
       date: { $gte: from, $lte: to },
     };
-    if (query.moduleId && query.moduleId !== 'all') {
-      attFilter.moduleId = query.moduleId;
+    if (summaryModuleIds.length > 0) {
+      attFilter.moduleId = { $in: summaryModuleIds };
     }
     const studentIds = students.map((s) => s.id);
     attFilter.studentId = { $in: studentIds };
@@ -1127,7 +1219,9 @@ export class AttendanceService {
   async findAll(query: QueryAttendanceDto): Promise<AttendanceRecord[]> {
     const filter: Record<string, unknown> = {};
     if (query.studentId) filter.studentId = query.studentId;
-    if (query.moduleId && query.moduleId !== 'all') filter.moduleId = query.moduleId;
+    if (query.moduleId && query.moduleId !== 'all') {
+      filter.moduleId = { $in: await this.resolveModuleFilterIds(query.moduleId) };
+    }
     if (query.status) filter.status = query.status;
     if (query.method) filter.method = query.method;
 
