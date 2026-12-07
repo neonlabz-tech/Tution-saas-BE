@@ -493,7 +493,7 @@ export class NotificationsService {
             type: 'class',
             title: c.title,
             subtitle: `${dayLabel} · ${fmtTime(c.start)}`,
-            link: '/dashboard/online-classes',
+            link: '/dashboard/classes',
             read: readIds.has(itemId),
             persisted: false,
             createdAt: (c as any).createdAt ? new Date((c as any).createdAt) : new Date(),

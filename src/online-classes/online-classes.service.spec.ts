@@ -143,8 +143,8 @@ describe('OnlineClassesService', () => {
         moduleId: 'mod_phy',
         teacherId: 'tea_2',
         batch: '2025-B Evening',
-        start: '2026-11-21T14:00',
-        end: '2026-11-21T15:30',
+        start: '2099-11-21T14:00',
+        end: '2099-11-21T15:30',
         link: 'https://meet.google.com/xyz-1234-abc',
       };
 
@@ -168,8 +168,8 @@ describe('OnlineClassesService', () => {
         moduleId: 'mod_bio',
         teacherId: 'tea_3',
         batch: '2025-A Morning',
-        start: '2026-11-22T10:00',
-        end: '2026-11-22T12:00',
+        start: '2099-11-22T10:00',
+        end: '2099-11-22T12:00',
       };
 
       const res = await service.create(dto);
@@ -197,6 +197,22 @@ describe('OnlineClassesService', () => {
       };
 
       await expect(service.create(dto)).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws BadRequestException when scheduling a class in the past', async () => {
+      const dto = {
+        title: 'Past Maths Session',
+        moduleId: 'mod_mth',
+        teacherId: 'tea_1',
+        batch: '2025-A Morning',
+        start: '2020-01-01T10:00',
+        end: '2020-01-01T11:30',
+        link: 'https://meet.google.com/past-test',
+      };
+
+      await expect(service.create(dto)).rejects.toThrow(
+        'Cannot schedule a class in the past',
+      );
     });
   });
 
@@ -263,6 +279,24 @@ describe('OnlineClassesService', () => {
           end: '2099-11-20T11:00',
         }),
       ).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws BadRequestException when rescheduling a class start time to the past', async () => {
+      const mockDoc = {
+        ...sampleClass,
+        save: vi.fn(),
+      };
+
+      onlineClassModel.findOne.mockReturnValue({
+        exec: vi.fn().mockResolvedValue(mockDoc),
+      });
+
+      await expect(
+        service.update('cls_1', {
+          start: '2020-01-01T12:00',
+          end: '2099-11-20T13:00',
+        }),
+      ).rejects.toThrow('Cannot move class to a past time');
     });
 
     it('throws BadRequestException when attempting to mark a future class completed early', async () => {
