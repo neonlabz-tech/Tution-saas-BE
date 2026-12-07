@@ -172,9 +172,7 @@ export class AuthService implements OnModuleInit {
     }
 
     if (user.role === Role.STUDENT) {
-      throw new ForbiddenException(
-        'Student accounts must sign in through the Student Portal.',
-      );
+      throw new UnauthorizedException('Invalid email or password');
     }
 
     this.rateLimiter.recordSuccess(normalizedEmail);
@@ -290,21 +288,23 @@ export class AuthService implements OnModuleInit {
     return { updated: true };
   }
 
-  async forgotPassword(dto: ForgotPasswordDto): Promise<{ message: string; devResetUrl?: string }> {
+  async forgotPassword(dto: ForgotPasswordDto): Promise<{ message: string }> {
     const email = dto.email.trim().toLowerCase();
     const user = await this.userModel
       .findOne({ email })
       .select('+passwordHash +resetPasswordToken +resetPasswordExpires')
       .exec();
 
-    // For security and privacy, only active admins can reset their password via this flow.
-    // If user is not found or not an admin, return the same safe success message to prevent user enumeration.
-    const isAdmin =
+    // Allow active admins and teachers to reset their password via this flow (students use student-auth).
+    // If user is not found or not eligible, return the same safe success message to prevent user enumeration.
+    const canReset =
       user &&
       user.isActive &&
-      (user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN);
+      (user.role === Role.ADMIN ||
+        user.role === Role.SUPER_ADMIN ||
+        user.role === Role.TEACHER);
 
-    if (!isAdmin) {
+    if (!canReset) {
       return {
         message:
           'If an administrator account with that email exists, a password reset link has been sent.',
@@ -319,7 +319,8 @@ export class AuthService implements OnModuleInit {
     await user.save();
 
     const cfg = getAuthConfig(this.configService);
-    const resetUrl = `${cfg.frontendUrl}/reset-password?token=${token}`;
+    const portalSuffix = user.role === Role.TEACHER ? '&portal=teacher' : '';
+    const resetUrl = `${cfg.frontendUrl}/reset-password?token=${token}${portalSuffix}`;
 
     await this.mailService.sendPasswordResetEmail({
       to: user.email,
@@ -330,9 +331,6 @@ export class AuthService implements OnModuleInit {
     return {
       message:
         'If an administrator account with that email exists, a password reset link has been sent.',
-      ...(process.env.NODE_ENV !== 'production'
-        ? { devResetUrl: resetUrl }
-        : {}),
     };
   }
 
