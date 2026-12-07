@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -293,7 +292,9 @@ export class ModulesService {
   async create(dto: CreateModuleDto): Promise<CreatedModuleResponse> {
     const code = dto.code.trim().toUpperCase();
 
-    const existingCode = await this.moduleModel.findOne({ code }).lean();
+    const existingCode = await this.moduleModel
+      .findOne({ $or: [{ code }, { id: code }] })
+      .lean();
     if (existingCode) {
       throw new ConflictException(`Module with code "${code}" already exists`);
     }
@@ -310,7 +311,7 @@ export class ModulesService {
       }
     }
 
-    const id = await this.generateUniqueModuleId();
+    const id = code;
 
     const [created] = await this.moduleModel.create([
       {
@@ -585,16 +586,5 @@ export class ModulesService {
 
   private escapeRegex(value: string): string {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  private async generateUniqueModuleId(): Promise<string> {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const candidate = `mod_${randomBytes(4).toString('hex')}`;
-      const exists = await this.moduleModel.exists({ id: candidate });
-      if (!exists) {
-        return candidate;
-      }
-    }
-    return `mod_${Date.now()}`;
   }
 }

@@ -149,7 +149,7 @@ describe('OnlineClassesService', () => {
       };
 
       const res = await service.create(dto);
-      expect(res.id).toMatch(/^cls_\d+_/);
+      expect(res.id).toMatch(/^CLS-\d{3}$/);
       expect(res.title).toBe(dto.title);
       expect(res.status).toBe('scheduled');
       expect(notificationModel.create).toHaveBeenCalledWith(
@@ -173,7 +173,7 @@ describe('OnlineClassesService', () => {
       };
 
       const res = await service.create(dto);
-      expect(res.id).toMatch(/^cls_\d+_/);
+      expect(res.id).toMatch(/^CLS-\d{3}$/);
       expect(res.classType).toBe('physical');
       expect(res.hall).toBe('Lab 2');
       expect(notificationModel.create).toHaveBeenCalledWith(
