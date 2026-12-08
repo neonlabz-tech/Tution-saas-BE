@@ -21,6 +21,7 @@ import {
   Settings,
   type SettingsDocument,
 } from '../settings/schemas/settings.schema.js';
+import { Counter, type CounterDocument } from '../students/schemas/counter.schema.js';
 import { Student, type StudentDocument } from '../students/schemas/student.schema.js';
 import { User, type UserDocument } from '../users/schemas/user.schema.js';
 import { CreateNotificationDto } from './dto/create-notification.dto.js';
@@ -86,6 +87,9 @@ export class NotificationsService {
     @Optional()
     @InjectModel(User.name)
     private readonly userModel?: Model<UserDocument>,
+    @Optional()
+    @InjectModel(Counter.name)
+    private readonly counterModel?: Model<CounterDocument>,
   ) {}
 
   private async resolveStudentContext(user: AuthenticatedUser): Promise<{
@@ -630,7 +634,7 @@ export class NotificationsService {
   }
 
   async create(dto: CreateNotificationDto): Promise<NotificationItem> {
-    const id = `notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const id = await this.generateNextNotificationId();
     const created = await this.notificationModel.create({
       id,
       type: dto.type ?? 'system',
@@ -867,5 +871,22 @@ export class NotificationsService {
       throw new NotFoundException(`Notification "${id}" not found`);
     }
     return { deleted: true, id };
+  }
+
+  private async generateNextNotificationId(): Promise<string> {
+    if (this.counterModel) {
+      const counter = await this.counterModel
+        .findOneAndUpdate(
+          { _id: 'notification' },
+          { $inc: { seq: 1 } },
+          { upsert: true, returnDocument: 'after' },
+        )
+        .lean()
+        .exec();
+      const seq = counter?.seq ?? 1;
+      return `NTF-${String(seq).padStart(3, '0')}`;
+    }
+
+    return 'NTF-001';
   }
 }

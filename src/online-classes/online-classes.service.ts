@@ -3,14 +3,15 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { randomBytes } from 'crypto';
 import type { Model } from 'mongoose';
 import {
   Notification,
   type NotificationDocument,
 } from '../notifications/schemas/notification.schema.js';
+import { Counter, type CounterDocument } from '../students/schemas/counter.schema.js';
 import { ClassStatus, ClassType } from '../enums/status.enum.js';
 import { CreateOnlineClassDto } from './dto/create-online-class.dto.js';
 import { QueryOnlineClassDto } from './dto/query-online-class.dto.js';
@@ -29,6 +30,9 @@ export class OnlineClassesService {
     private readonly onlineClassModel: Model<OnlineClassDocument>,
     @InjectModel(Notification.name)
     private readonly notificationModel: Model<NotificationDocument>,
+    @Optional()
+    @InjectModel(Counter.name)
+    private readonly counterModel?: Model<CounterDocument>,
   ) {}
 
   async findAll(query?: QueryOnlineClassDto): Promise<OnlineClass[]> {
@@ -103,7 +107,7 @@ export class OnlineClassesService {
       throw new BadRequestException('Hall name is required for physical classes');
     }
 
-    const id = `cls_${Date.now()}_${randomBytes(4).toString('hex')}`;
+    const id = await this.generateSequenceId('online_class', 'CLS');
 
     const created = await this.onlineClassModel.create({
       id,
@@ -128,7 +132,7 @@ export class OnlineClassesService {
     // Create automated notification for scheduled class
     try {
       if (typeof this.notificationModel?.create === 'function') {
-        const notifId = `notif_cls_${Date.now()}_${randomBytes(3).toString('hex')}`;
+        const notifId = await this.generateSequenceId('notification', 'NTF');
         const locSub =
           saved.classType === ClassType.PHYSICAL && saved.hall
             ? `${saved.batch} · ${saved.hall} · ${saved.start.replace('T', ' ')}`
@@ -249,5 +253,25 @@ export class OnlineClassesService {
         'Class start time must be before class end time',
       );
     }
+  }
+
+  private async generateSequenceId(
+    counterKey: 'online_class' | 'notification',
+    prefix: 'CLS' | 'NTF',
+  ): Promise<string> {
+    if (this.counterModel) {
+      const counter = await this.counterModel
+        .findOneAndUpdate(
+          { _id: counterKey },
+          { $inc: { seq: 1 } },
+          { upsert: true, returnDocument: 'after' },
+        )
+        .lean()
+        .exec();
+      const seq = counter?.seq ?? 1;
+      return `${prefix}-${String(seq).padStart(3, '0')}`;
+    }
+
+    return `${prefix}-001`;
   }
 }

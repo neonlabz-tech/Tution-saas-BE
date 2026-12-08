@@ -17,6 +17,7 @@ import {
   Settings,
   SettingsSchema,
 } from '../settings/schemas/settings.schema.js';
+import { Counter, CounterSchema } from '../students/schemas/counter.schema.js';
 import { Student, StudentSchema } from '../students/schemas/student.schema.js';
 import { User, UserSchema } from '../users/schemas/user.schema.js';
 import { NotificationsController } from './notifications.controller.js';
@@ -37,6 +38,7 @@ import {
       { name: Settings.name, schema: SettingsSchema },
       { name: Notice.name, schema: NoticeSchema },
       { name: User.name, schema: UserSchema },
+      { name: Counter.name, schema: CounterSchema },
     ]),
   ],
   controllers: [NotificationsController],

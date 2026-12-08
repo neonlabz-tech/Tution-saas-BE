@@ -151,9 +151,20 @@ export class BatchesService {
     const yearMatch = name.match(/\b(20\d\d)\b/);
     const inferredYear = yearMatch ? yearMatch[1] : new Date().getFullYear().toString();
     const year = dto.year?.trim() || inferredYear;
-    const code = dto.code?.trim() || (year ? `${year}-${name.slice(0, 3).toUpperCase()}` : name.slice(0, 4).toUpperCase());
+    const rawCode = dto.code?.trim();
+    const code = (
+      rawCode ||
+      (year ? `${year}-${name.slice(0, 3)}` : name.slice(0, 4))
+    ).toUpperCase();
 
-    const id = `batch-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
+    const duplicateCode = await this.batchModel
+      .findOne({ $or: [{ id: code }, { code }] })
+      .exec();
+    if (duplicateCode) {
+      throw new ConflictException(`A batch with code "${code}" already exists`);
+    }
+
+    const id = code;
 
     const inferredCategory: 'al' | 'grade' = dto.category || (/\b(grade|ol|o\/l)\b/i.test(name) ? 'grade' : 'al');
 
@@ -220,7 +231,7 @@ export class BatchesService {
       updatePayload.name = newName;
     }
 
-    if (dto.code !== undefined) updatePayload.code = dto.code.trim();
+    if (dto.code !== undefined) updatePayload.code = dto.code.trim().toUpperCase();
     if (dto.year !== undefined) updatePayload.year = dto.year.trim();
     if (dto.description !== undefined) updatePayload.description = dto.description.trim();
     if (dto.status !== undefined) updatePayload.status = dto.status;
