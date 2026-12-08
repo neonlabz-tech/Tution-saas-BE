@@ -180,7 +180,7 @@ export class TeacherAuthService {
 
   async forgotPassword(
     dto: TeacherForgotPasswordDto,
-  ): Promise<{ message: string; devResetUrl?: string }> {
+  ): Promise<{ message: string }> {
     const email = dto.email.trim().toLowerCase();
     const cfg = getAuthConfig(this.configService);
 
@@ -211,7 +211,6 @@ export class TeacherAuthService {
 
     return {
       message: safeMessage,
-      ...(process.env.NODE_ENV !== 'production' ? { devResetUrl: resetUrl } : {}),
     };
   }
 

@@ -174,7 +174,7 @@ describe('AuthService', () => {
 
       await expect(
         service.login({ email: 'student@brightfuture.lk', password: 'Student@123' }),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toThrow(UnauthorizedException);
     });
 
     it('locks out and returns 429 after 5 failed login attempts', async () => {
@@ -334,6 +334,32 @@ describe('AuthService', () => {
           to: 'admin@brightfuture.lk',
           fullName: 'Admin User',
           resetUrl: expect.stringContaining('/reset-password?token='),
+        }),
+      );
+    });
+
+    it('generates token and calls mail service for active teacher', async () => {
+      const userDoc = {
+        id: 'USR-010',
+        fullName: 'Teacher User',
+        email: 'teacher@brightfuture.lk',
+        role: Role.TEACHER,
+        isActive: true,
+        resetPasswordToken: null as string | null,
+        resetPasswordExpires: null as Date | null,
+        save: vi.fn().mockResolvedValue(undefined),
+      };
+      userModel.findOne.mockReturnValue(mockChain(userDoc));
+
+      const res = await service.forgotPassword({ email: 'teacher@brightfuture.lk' });
+
+      expect(res.message).toContain('If an administrator account with that email exists');
+      expect(userDoc.resetPasswordToken).toBeTruthy();
+      expect(mailService.sendPasswordResetEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'teacher@brightfuture.lk',
+          fullName: 'Teacher User',
+          resetUrl: expect.stringContaining('portal=teacher'),
         }),
       );
     });

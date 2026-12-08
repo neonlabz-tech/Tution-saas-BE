@@ -3,14 +3,15 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { randomBytes } from 'crypto';
 import type { Model } from 'mongoose';
 import {
   Notification,
   type NotificationDocument,
 } from '../notifications/schemas/notification.schema.js';
+import { Counter, type CounterDocument } from '../students/schemas/counter.schema.js';
 import { ClassStatus, ClassType } from '../enums/status.enum.js';
 import { CreateOnlineClassDto } from './dto/create-online-class.dto.js';
 import { QueryOnlineClassDto } from './dto/query-online-class.dto.js';
@@ -29,6 +30,9 @@ export class OnlineClassesService {
     private readonly onlineClassModel: Model<OnlineClassDocument>,
     @InjectModel(Notification.name)
     private readonly notificationModel: Model<NotificationDocument>,
+    @Optional()
+    @InjectModel(Counter.name)
+    private readonly counterModel?: Model<CounterDocument>,
   ) {}
 
   async findAll(query?: QueryOnlineClassDto): Promise<OnlineClass[]> {
@@ -94,6 +98,7 @@ export class OnlineClassesService {
 
   async create(dto: CreateOnlineClassDto): Promise<OnlineClass> {
     this.validateStartEnd(dto.start, dto.end);
+    this.validateNotInPast(dto.start, 'Cannot schedule a class in the past');
 
     const classType = dto.classType ?? ClassType.ONLINE;
     if (classType === ClassType.ONLINE && !dto.link?.trim()) {
@@ -103,7 +108,7 @@ export class OnlineClassesService {
       throw new BadRequestException('Hall name is required for physical classes');
     }
 
-    const id = `cls_${Date.now()}_${randomBytes(4).toString('hex')}`;
+    const id = await this.generateSequenceId('online_class', 'CLS');
 
     const created = await this.onlineClassModel.create({
       id,
@@ -128,7 +133,7 @@ export class OnlineClassesService {
     // Create automated notification for scheduled class
     try {
       if (typeof this.notificationModel?.create === 'function') {
-        const notifId = `notif_cls_${Date.now()}_${randomBytes(3).toString('hex')}`;
+        const notifId = await this.generateSequenceId('notification', 'NTF');
         const locSub =
           saved.classType === ClassType.PHYSICAL && saved.hall
             ? `${saved.batch} · ${saved.hall} · ${saved.start.replace('T', ' ')}`
@@ -139,7 +144,7 @@ export class OnlineClassesService {
           type: 'class',
           title: `Class Scheduled: ${saved.title}`,
           subtitle: locSub,
-          link: '/dashboard/online-classes',
+          link: '/dashboard/classes',
           read: false,
         });
       }
@@ -161,9 +166,12 @@ export class OnlineClassesService {
     this.validateStartEnd(nextStart, nextEnd);
 
     // Protection: Prevent editing or rescheduling classes that have already ended or completed
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const existingEnded =
+      existing.status === ClassStatus.COMPLETED ||
+      new Date(existing.end).getTime() < nowMs;
     const isRescheduling = dto.start !== undefined || dto.end !== undefined;
-    if (isRescheduling && (existing.status === ClassStatus.COMPLETED || existing.end < now)) {
+    if (isRescheduling && existingEnded) {
       throw new BadRequestException('Cannot reschedule a class that has already ended');
     }
 
@@ -177,15 +185,18 @@ export class OnlineClassesService {
       dto.link !== undefined ||
       dto.description !== undefined;
 
-    if (hasOtherDetailEdit && (existing.status === ClassStatus.COMPLETED || existing.end < now)) {
+    if (hasOtherDetailEdit && existingEnded) {
       throw new BadRequestException('Cannot edit a class that has already finished');
     }
-    if (dto.end !== undefined && dto.end < now) {
+    if (
+      isRescheduling &&
+      (new Date(nextStart).getTime() < nowMs || new Date(nextEnd).getTime() < nowMs)
+    ) {
       throw new BadRequestException('Cannot move class to a past time');
     }
     if (dto.status === ClassStatus.COMPLETED) {
       const effectiveStart = dto.start ?? existing.start;
-      if (effectiveStart > now || new Date(effectiveStart).getTime() > Date.now()) {
+      if (new Date(effectiveStart).getTime() > nowMs) {
         throw new BadRequestException('Cannot mark a future class as completed before its date');
       }
     }
@@ -236,6 +247,13 @@ export class OnlineClassesService {
     return { deleted: true, id };
   }
 
+  private validateNotInPast(start: string, message: string): void {
+    const startTime = new Date(start).getTime();
+    if (Number.isFinite(startTime) && startTime < Date.now()) {
+      throw new BadRequestException(message);
+    }
+  }
+
   private validateStartEnd(start: string, end: string): void {
     const startTime = new Date(start).getTime();
     const endTime = new Date(end).getTime();
@@ -249,5 +267,25 @@ export class OnlineClassesService {
         'Class start time must be before class end time',
       );
     }
+  }
+
+  private async generateSequenceId(
+    counterKey: 'online_class' | 'notification',
+    prefix: 'CLS' | 'NTF',
+  ): Promise<string> {
+    if (this.counterModel) {
+      const counter = await this.counterModel
+        .findOneAndUpdate(
+          { _id: counterKey },
+          { $inc: { seq: 1 } },
+          { upsert: true, returnDocument: 'after' },
+        )
+        .lean()
+        .exec();
+      const seq = counter?.seq ?? 1;
+      return `${prefix}-${String(seq).padStart(3, '0')}`;
+    }
+
+    return `${prefix}-001`;
   }
 }
