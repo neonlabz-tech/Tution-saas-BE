@@ -7,8 +7,6 @@ export type OnlineClassDocument = HydratedDocument<OnlineClass>;
 @Schema({
   timestamps: true,
   collection: 'online_classes',
-  autoCreate: false,
-  autoIndex: false,
 })
 export class OnlineClass {
   @Prop({ required: true, unique: true, index: true, trim: true })

@@ -109,6 +109,25 @@ describe('OnlineClassesService', () => {
         }),
       );
     });
+
+    it('normalizes date-only from/to bounds and checks end >= from and start <= to', async () => {
+      const mockQuery = {
+        sort: vi.fn().mockReturnThis(),
+        lean: vi.fn().mockReturnThis(),
+        exec: vi.fn().mockResolvedValue([sampleClass]),
+      };
+      onlineClassModel.find.mockReturnValue(mockQuery);
+
+      await service.findAll({
+        from: '2026-12-09',
+        to: '2026-12-09',
+      });
+
+      expect(onlineClassModel.find).toHaveBeenCalledWith({
+        end: { $gte: '2026-12-09T00:00' },
+        start: { $lte: '2026-12-09T23:59' },
+      });
+    });
   });
 
   describe('findById', () => {
