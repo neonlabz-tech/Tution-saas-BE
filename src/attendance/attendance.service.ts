@@ -428,18 +428,6 @@ export class AttendanceService {
         .exec();
       alreadyMarked = !!record;
       existingAttendance = record ?? undefined;
-    } else {
-      const query = this.attendanceModel.findOne({
-        studentId: student.id,
-        date: today,
-      });
-      if (query && typeof query.lean === 'function') {
-        const existingAny = await query.lean<AttendanceRecord>().exec();
-        if (existingAny) {
-          alreadyMarked = true;
-          existingAttendance = existingAny;
-        }
-      }
     }
 
     const verificationMsg =
@@ -610,7 +598,14 @@ export class AttendanceService {
     const status = dto.status ?? AttendanceStatus.PRESENT;
     const id = `att_${student.id}_${targetModule.id}_${date}`;
 
-    const existing = await this.attendanceModel.findOne({ id }).exec();
+    const existing = await this.attendanceModel
+      .findOne({
+        $or: [
+          { id },
+          { studentId: student.id, moduleId: targetModule.id, date },
+        ],
+      })
+      .exec();
     let isNew = false;
     let saved: AttendanceRecord;
 
@@ -697,7 +692,14 @@ export class AttendanceService {
     const method = dto.method ?? 'manual';
     const id = `att_${student.id}_${targetModule.id}_${date}`;
 
-    const existing = await this.attendanceModel.findOne({ id }).exec();
+    const existing = await this.attendanceModel
+      .findOne({
+        $or: [
+          { id },
+          { studentId: student.id, moduleId: targetModule.id, date },
+        ],
+      })
+      .exec();
     let isNew = false;
     let saved: AttendanceRecord;
 
@@ -814,9 +816,25 @@ export class AttendanceService {
       studentFilter.$or = orConditions;
     }
 
-    const students = await this.studentModel.find(studentFilter).lean<Student[]>().exec();
+    const attFilter: Record<string, unknown> = { date };
+    if (moduleFilterIds.length > 0) {
+      attFilter.moduleId = { $in: moduleFilterIds };
+    }
 
-    const modules = await this.moduleModel.find({}).lean<CourseModule[]>().exec();
+    const [students, modules, records] = await Promise.all([
+      this.studentModel
+        .find(studentFilter)
+        .select('id fullName email phone batch status moduleIds avatar')
+        .lean<Student[]>()
+        .exec(),
+      this.moduleModel
+        .find({})
+        .select('id code name')
+        .lean<CourseModule[]>()
+        .exec(),
+      this.attendanceModel.find(attFilter).lean<AttendanceRecord[]>().exec(),
+    ]);
+
     const moduleMap = new Map<string, CourseModule>();
     for (const m of modules) {
       if (m.id) {
@@ -829,12 +847,12 @@ export class AttendanceService {
       }
     }
 
-    const attFilter: Record<string, unknown> = { date };
-    if (moduleFilterIds.length > 0) {
-      attFilter.moduleId = { $in: moduleFilterIds };
+    const recordMap = new Map<string, AttendanceRecord>();
+    for (const r of records) {
+      recordMap.set(r.id, r);
+      recordMap.set(`${r.studentId}::${r.moduleId}::${r.date}`, r);
+      recordMap.set(`${r.studentId}::${r.moduleId.toLowerCase()}::${r.date}`, r);
     }
-    const records = await this.attendanceModel.find(attFilter).lean<AttendanceRecord[]>().exec();
-    const recordMap = new Map<string, AttendanceRecord>(records.map((r) => [r.id, r]));
 
     const rows: DailyRosterEntry[] = [];
     const counts = { present: 0, absent: 0, late: 0, excused: 0 };
@@ -917,7 +935,15 @@ export class AttendanceService {
         }
 
         const key = `att_${student.id}_${mod.id}_${date}`;
-        const record = recordMap.get(key) ?? null;
+        const record =
+          recordMap.get(key) ??
+          recordMap.get(`${student.id}::${mod.id}::${date}`) ??
+          recordMap.get(`${student.id}::${mod.id.toLowerCase()}::${date}`) ??
+          (mod.code
+            ? recordMap.get(`${student.id}::${mod.code}::${date}`) ??
+              recordMap.get(`${student.id}::${mod.code.toLowerCase()}::${date}`)
+            : undefined) ??
+          null;
 
         if (record) {
           markedCount++;
@@ -988,8 +1014,14 @@ export class AttendanceService {
       attFilter.moduleId = { $in: bulkModuleIds };
     }
 
-    const existing = await this.attendanceModel.find(attFilter, { id: 1 }).lean<AttendanceRecord[]>().exec();
+    const existing = await this.attendanceModel
+      .find(attFilter, { id: 1, studentId: 1, moduleId: 1, date: 1 })
+      .lean<AttendanceRecord[]>()
+      .exec();
     const existingIds = new Set(existing.map((e) => e.id));
+    const existingTriples = new Set(
+      existing.map((e) => `${e.studentId}::${e.moduleId.toLowerCase()}::${e.date}`),
+    );
 
     const toCreate: Array<{
       id: string;
@@ -1006,7 +1038,8 @@ export class AttendanceService {
           continue;
         }
         const key = `att_${student.id}_${mid}_${date}`;
-        if (!existingIds.has(key)) {
+        const tripleKey = `${student.id}::${mid.toLowerCase()}::${date}`;
+        if (!existingIds.has(key) && !existingTriples.has(tripleKey)) {
           toCreate.push({
             id: key,
             studentId: student.id,

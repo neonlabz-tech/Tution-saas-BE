@@ -55,14 +55,14 @@ export class OnlineClassesService {
     }
 
     if (query?.from || query?.to) {
-      const startFilter: Record<string, string> = {};
-      if (query.from) {
-        startFilter.$gte = query.from;
+      const fromNorm = query.from ? this.normalizeRangeBound(query.from, 'start') : undefined;
+      const toNorm = query.to ? this.normalizeRangeBound(query.to, 'end') : undefined;
+      if (fromNorm) {
+        filter.end = { $gte: fromNorm };
       }
-      if (query.to) {
-        startFilter.$lte = query.to;
+      if (toNorm) {
+        filter.start = { $lte: toNorm };
       }
-      filter.start = startFilter;
     }
 
     if (query?.q) {
@@ -267,6 +267,14 @@ export class OnlineClassesService {
         'Class start time must be before class end time',
       );
     }
+  }
+
+  private normalizeRangeBound(value: string, bound: 'start' | 'end'): string {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      return bound === 'start' ? `${trimmed}T00:00` : `${trimmed}T23:59`;
+    }
+    return trimmed;
   }
 
   private async generateSequenceId(

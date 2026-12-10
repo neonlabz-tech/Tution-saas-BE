@@ -496,6 +496,38 @@ describe('AttendanceService', () => {
       expect(res.rows[0].student.id).toBe('STU-2026-010');
       expect(res.rows[0].module).toEqual({ id: 'mod_178fd66f', name: 'Maths', code: 'MATH-002' });
     });
+
+    it('isolates attendance records per (studentId, moduleId, date) across subjects', async () => {
+      const multiSubjectStudent = {
+        ...mockStudent,
+        id: 'STU-2026-020',
+        moduleIds: ['SCI-001', 'PHY-001'],
+      };
+      const sciMod = { id: 'SCI-001', code: 'SCI-001', name: 'Science' };
+      const phyMod = { id: 'PHY-001', code: 'PHY-001', name: 'Physics' };
+      const sciRecord = {
+        id: 'att_STU-2026-020_SCI-001_2026-12-10',
+        studentId: 'STU-2026-020',
+        moduleId: 'SCI-001',
+        date: '2026-12-10',
+        status: AttendanceStatus.PRESENT,
+        method: 'manual' as const,
+      };
+
+      studentModel.find.mockReturnValue(mockQuery([multiSubjectStudent]));
+      moduleModel.find.mockReturnValue(mockQuery([sciMod, phyMod]));
+      attendanceModel.find.mockReturnValue(mockQuery([sciRecord]));
+
+      const phyRoster = await service.getDailyRoster({
+        date: '2026-12-10',
+        moduleId: 'PHY-001',
+      });
+
+      expect(phyRoster.totalEntries).toBe(1);
+      expect(phyRoster.markedCount).toBe(0);
+      expect(phyRoster.unmarkedCount).toBe(1);
+      expect(phyRoster.rows[0].record).toBeNull();
+    });
   });
 
   describe('bulkMarkUnmarked', () => {
