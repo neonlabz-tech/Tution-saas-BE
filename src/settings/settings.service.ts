@@ -92,7 +92,32 @@ export class SettingsService {
     if (dto.about !== undefined)
       setPayload['institute.about'] = dto.about.trim();
     if (dto.logo !== undefined) {
-      if (dto.logo && dto.logo.startsWith('data:')) {
+      if (dto.logo === null || dto.logo.trim() === '') {
+        setPayload['institute.logo'] = null;
+      } else if (dto.logo.startsWith('data:')) {
+        const match = dto.logo.match(/^data:([a-zA-Z0-9/+.-]+);base64,(.+)$/);
+        if (!match) {
+          throw new BadRequestException(
+            'Logo must be a valid PNG, JPG/JPEG, SVG, or WebP image',
+          );
+        }
+        const [, mimeType, rawBase64] = match;
+        const allowedLogoMimes = new Set([
+          'image/png',
+          'image/jpeg',
+          'image/jpg',
+          'image/webp',
+          'image/svg+xml',
+        ]);
+        if (!allowedLogoMimes.has(mimeType.toLowerCase())) {
+          throw new BadRequestException(
+            'Logo must be a PNG, JPG/JPEG, SVG, or WebP image',
+          );
+        }
+        const decodedBytes = Buffer.from(rawBase64, 'base64').length;
+        if (decodedBytes === 0 || decodedBytes > 2 * 1024 * 1024) {
+          throw new BadRequestException('Logo file size must not exceed 2 MB');
+        }
         try {
           const uploaded = await this.storageService.uploadBase64(
             dto.logo,
@@ -100,11 +125,14 @@ export class SettingsService {
             'institute-logo',
           );
           setPayload['institute.logo'] = uploaded.url;
-        } catch {
+        } catch (err) {
+          if (err instanceof BadRequestException) {
+            throw err;
+          }
           setPayload['institute.logo'] = dto.logo;
         }
       } else {
-        setPayload['institute.logo'] = dto.logo;
+        setPayload['institute.logo'] = dto.logo.trim();
       }
     }
 
