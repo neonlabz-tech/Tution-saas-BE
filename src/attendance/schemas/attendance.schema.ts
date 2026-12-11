@@ -37,3 +37,8 @@ export class AttendanceRecord {
 
 export const AttendanceRecordSchema =
   SchemaFactory.createForClass(AttendanceRecord);
+
+AttendanceRecordSchema.index(
+  { studentId: 1, moduleId: 1, date: 1 },
+  { unique: true },
+);
