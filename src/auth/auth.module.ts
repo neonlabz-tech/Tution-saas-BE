@@ -7,6 +7,7 @@ import {
   Notification,
   NotificationSchema,
 } from '../notifications/schemas/notification.schema.js';
+import { Settings, SettingsSchema } from '../settings/schemas/settings.schema.js';
 import { User, UserSchema } from '../users/schemas/user.schema.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
@@ -23,6 +24,7 @@ import { RevokedSession, RevokedSessionSchema, SessionRevocationService } from '
       { name: RevokedSession.name, schema: RevokedSessionSchema },
       { name: User.name, schema: UserSchema },
       { name: Notification.name, schema: NotificationSchema },
+      { name: Settings.name, schema: SettingsSchema },
     ]),
     JwtModule.registerAsync({
       inject: [ConfigService],

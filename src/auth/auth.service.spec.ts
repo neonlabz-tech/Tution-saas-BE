@@ -82,8 +82,8 @@ describe('AuthService', () => {
     service = module.get<AuthService>(AuthService);
   });
 
-  it('returns login configuration', () => {
-    const cfg = service.getLoginConfig();
+  it('returns login configuration', async () => {
+    const cfg = await service.getLoginConfig();
 
     expect(cfg).toEqual({
       authEnabled: true,
@@ -93,6 +93,7 @@ describe('AuthService', () => {
       tokenType: 'Bearer',
       tokenExpiresIn: '7d',
       instituteName: 'Bright Future Institute',
+      instituteLogo: null,
       roles: Object.values(Role),
     });
   });

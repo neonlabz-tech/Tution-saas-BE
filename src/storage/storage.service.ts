@@ -4,10 +4,14 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  NotFoundException,
+  type OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   DeleteObjectCommand,
+  GetObjectCommand,
+  PutBucketCorsCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -31,7 +35,7 @@ export interface UploadedImageFile {
 }
 
 @Injectable()
-export class StorageService {
+export class StorageService implements OnModuleInit {
   private readonly logger = new Logger(StorageService.name);
   private readonly s3Client: S3Client | null = null;
   private readonly bucketName: string;
@@ -73,6 +77,65 @@ export class StorageService {
     }
   }
 
+  async onModuleInit(): Promise<void> {
+    if (!this.s3Client) return;
+    try {
+      await this.s3Client.send(
+        new PutBucketCorsCommand({
+          Bucket: this.bucketName,
+          CORSConfiguration: {
+            CORSRules: [
+              {
+                AllowedOrigins: ['*'],
+                AllowedMethods: ['GET', 'HEAD'],
+                AllowedHeaders: ['*'],
+                MaxAgeSeconds: 3600,
+              },
+            ],
+          },
+        }),
+      );
+      this.logger.log(`Verified R2 CORS policy for bucket "${this.bucketName}"`);
+    } catch (err) {
+      this.logger.debug(
+        `Skipping automatic R2 PutBucketCors (configure in Cloudflare Dashboard if needed): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async getPublicObject(
+    keyOrUrl: string,
+  ): Promise<{ body: Buffer; contentType: string }> {
+    if (!this.s3Client) {
+      throw new InternalServerErrorException(
+        'Cloudflare R2 Storage client is not configured',
+      );
+    }
+    const key = this.getObjectKey(keyOrUrl).replace(/^\/+/, '');
+    if (!key || key.includes('..')) {
+      throw new BadRequestException('Invalid storage key');
+    }
+    try {
+      const res = await this.s3Client.send(
+        new GetObjectCommand({
+          Bucket: this.bucketName,
+          Key: key,
+        }),
+      );
+      const bytes = await res.Body?.transformToByteArray();
+      if (!bytes) {
+        throw new NotFoundException('File not found');
+      }
+      return {
+        body: Buffer.from(bytes),
+        contentType: res.ContentType || 'application/octet-stream',
+      };
+    } catch (err) {
+      if (err instanceof NotFoundException) throw err;
+      throw new NotFoundException('File not found');
+    }
+  }
+
   /**
    * Upload an in-memory file buffer (from Multer) to Cloudflare R2.
    */
@@ -90,15 +153,26 @@ export class StorageService {
       throw new BadRequestException('No file provided for upload');
     }
 
+    const isLogoUpload = folder === 'logos' || folder.endsWith('/logos');
+    if (isLogoUpload && file.size > 2 * 1024 * 1024) {
+      throw new BadRequestException('Logo file size must not exceed 2 MB');
+    }
+
     const ext = this.getExtension(file.originalname, file.mimetype).toLowerCase();
     const mimeByExtension: Record<string, string> = {
       jpg: 'image/jpeg',
       jpeg: 'image/jpeg',
       png: 'image/png',
       webp: 'image/webp',
+      svg: 'image/svg+xml',
     };
     const imageMime = mimeByExtension[ext];
     const isImage = typeof imageMime === 'string' && this.isSupportedImage(file.buffer, imageMime);
+    if (isLogoUpload && !isImage) {
+      throw new BadRequestException(
+        'Logo must be a valid PNG, JPG/JPEG, SVG, or WebP image',
+      );
+    }
     if (!isImage && !this.isSupportedDocument(file.buffer, ext)) {
       throw new BadRequestException('File contents do not match a supported upload type');
     }
@@ -162,12 +236,25 @@ export class StorageService {
       rawBase64 = matches[2];
     }
 
+    const isLogoUpload = folder === 'logos' || folder.endsWith('/logos');
+    const maxBytes = isLogoUpload ? 2 * 1024 * 1024 : 10 * 1024 * 1024;
     const buffer = Buffer.from(rawBase64, 'base64');
-    if (!/^[A-Za-z0-9_-]+$/.test(filenamePrefix) || buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+    if (!/^[A-Za-z0-9_-]+$/.test(filenamePrefix) || buffer.length === 0) {
       throw new BadRequestException('Invalid image or file name');
     }
+    if (buffer.length > maxBytes) {
+      throw new BadRequestException(
+        isLogoUpload
+          ? 'Logo file size must not exceed 2 MB'
+          : 'File size must not exceed 10 MB',
+      );
+    }
     if (!this.isSupportedImage(buffer, mimeType)) {
-      throw new BadRequestException('Invalid or unsupported image type');
+      throw new BadRequestException(
+        isLogoUpload
+          ? 'Logo must be a valid PNG, JPG/JPEG, SVG, or WebP image'
+          : 'Invalid or unsupported image type',
+      );
     }
     const ext = this.mimeToExtension(mimeType);
     const key = `${folder}/${filenamePrefix}-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`;
@@ -241,12 +328,18 @@ export class StorageService {
   }
 
   private isSupportedImage(buffer: Buffer, mimeType: string): boolean {
+    const normalized = mimeType.toLowerCase();
+    if (normalized === 'image/svg+xml') {
+      const text = buffer.toString('utf8', 0, Math.min(buffer.length, 1024)).trimStart();
+      return text.startsWith('<svg') || (text.startsWith('<?xml') && text.includes('<svg'));
+    }
     const imageSignatures: Record<string, boolean> = {
       'image/png': buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')),
       'image/jpeg': buffer.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')),
+      'image/jpg': buffer.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex')),
       'image/webp': buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP',
     };
-    return imageSignatures[mimeType] === true;
+    return imageSignatures[normalized] === true;
   }
 
   private getExtension(filename: string, mimetype?: string): string {
