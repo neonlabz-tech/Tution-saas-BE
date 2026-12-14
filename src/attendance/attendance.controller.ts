@@ -19,6 +19,10 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import {
+  type AuthenticatedUser,
+  CurrentUser,
+} from '../decorators/current-user.decorator.js';
 import { AllowedRoles } from '../decorators/roles.decorator.js';
 import { Role } from '../enums/role.enum.js';
 import { AttendanceService } from './attendance.service.js';
@@ -162,6 +166,7 @@ export class AttendanceController {
     return this.attendanceService.bulkMarkUnmarked(dto);
   }
 
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
   @Get('student/:studentId')
   @ApiOperation({
     summary: 'Student Attendance History & Overall Rate',
@@ -174,10 +179,14 @@ export class AttendanceController {
   async getStudentHistory(
     @Param('studentId') studentId: string,
     @Query() query: StudentHistoryQueryDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.attendanceService.getStudentHistory(studentId, query);
+    return user
+      ? this.attendanceService.getStudentHistory(studentId, query, user)
+      : this.attendanceService.getStudentHistory(studentId, query);
   }
 
+  @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)
   @Get('history/:studentId')
   @ApiOperation({
     summary: 'Student Attendance History (alias)',
@@ -187,8 +196,11 @@ export class AttendanceController {
   async getStudentHistoryAlias(
     @Param('studentId') studentId: string,
     @Query() query: StudentHistoryQueryDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.attendanceService.getStudentHistory(studentId, query);
+    return user
+      ? this.attendanceService.getStudentHistory(studentId, query, user)
+      : this.attendanceService.getStudentHistory(studentId, query);
   }
 
   @Get('stats')

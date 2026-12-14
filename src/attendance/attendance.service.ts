@@ -1,11 +1,14 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
+import { Role } from '../enums/role.enum.js';
 import { AttendanceStatus, TxType } from '../enums/status.enum.js';
 import {
   Transaction,
@@ -1188,8 +1191,21 @@ export class AttendanceService {
   async getStudentHistory(
     studentId: string,
     query?: StudentHistoryQueryDto,
+    user?: AuthenticatedUser,
   ): Promise<StudentHistoryResponse> {
     const student = await this.resolveStudent(studentId);
+
+    if (user?.role === Role.STUDENT) {
+      const userEmail = user.email?.trim().toLowerCase();
+      if (
+        student.email?.toLowerCase() !== userEmail &&
+        student.id !== user.sub
+      ) {
+        throw new ForbiddenException(
+          'You do not have permission to view another student attendance history',
+        );
+      }
+    }
 
     const filter: Record<string, unknown> = { studentId: student.id };
     if (query?.moduleId && query.moduleId !== 'all') {

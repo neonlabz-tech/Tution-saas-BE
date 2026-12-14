@@ -24,6 +24,7 @@ import {
   Notification,
   type NotificationDocument,
 } from '../notifications/schemas/notification.schema.js';
+import { Settings, type SettingsDocument } from '../settings/schemas/settings.schema.js';
 import { User, type UserDocument } from '../users/schemas/user.schema.js';
 import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
@@ -41,6 +42,7 @@ export interface LoginConfigResponse {
   tokenType: 'Bearer';
   tokenExpiresIn: string;
   instituteName: string;
+  instituteLogo: string | null;
   roles: Role[];
 }
 
@@ -75,6 +77,9 @@ export class AuthService implements OnModuleInit {
     @Optional()
     @Inject(LoginRateLimiterService)
     private readonly rateLimiter: LoginRateLimiterService = new LoginRateLimiterService(),
+    @Optional()
+    @InjectModel(Settings.name)
+    private readonly settingsModel?: Model<SettingsDocument>,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -129,8 +134,21 @@ export class AuthService implements OnModuleInit {
     this.logger.log(`Seeded admin account "${email}" from environment`);
   }
 
-  getLoginConfig(): LoginConfigResponse {
+  async getLoginConfig(): Promise<LoginConfigResponse> {
     const cfg = getAuthConfig(this.configService);
+    let savedName: string | undefined;
+    let savedLogo: string | null = null;
+
+    if (this.settingsModel) {
+      const settings = await this.settingsModel
+        .findOne({ key: 'default' })
+        .select('institute.name institute.logo')
+        .lean<Pick<Settings, 'institute'>>()
+        .exec();
+      savedName = settings?.institute?.name?.trim() || undefined;
+      savedLogo = settings?.institute?.logo ?? null;
+    }
+
     return {
       authEnabled: true,
       loginMethods: ['password'],
@@ -138,7 +156,8 @@ export class AuthService implements OnModuleInit {
       passwordMinLength: cfg.passwordMinLength,
       tokenType: 'Bearer',
       tokenExpiresIn: cfg.jwtExpiresIn,
-      instituteName: cfg.instituteName,
+      instituteName: savedName || cfg.instituteName,
+      instituteLogo: savedLogo,
       roles: Object.values(Role),
     };
   }

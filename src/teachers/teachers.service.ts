@@ -39,7 +39,7 @@ import { UpdateTeacherDto } from './dto/update-teacher.dto.js';
 import { Teacher, type TeacherDocument } from './schemas/teacher.schema.js';
 import { User, type UserDocument } from '../users/schemas/user.schema.js';
 
-const UPCOMING_SCHEDULE_LIMIT = 8;
+const UPCOMING_SCHEDULE_LIMIT = 20;
 const ALLOWED_SORT_FIELDS = new Set([
   'createdAt',
   'updatedAt',
@@ -684,7 +684,9 @@ export class TeachersService {
       .exec();
 
     const assignedModuleIds = assignedRaw.map((m) => m.id);
-    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const todayPrefix = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     const isInactive = teacher.status === TeacherStatus.INACTIVE;
 
     const [students, upcomingSchedule] = await Promise.all([

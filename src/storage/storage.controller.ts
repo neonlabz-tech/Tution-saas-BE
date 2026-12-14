@@ -3,16 +3,20 @@ import {
   Body,
   Controller,
   Delete,
+  Get,
   Inject,
   ForbiddenException,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
 import { CurrentUser, type AuthenticatedUser } from '../decorators/current-user.decorator.js';
+import { Public } from '../decorators/public.decorator.js';
 import { AllowedRoles } from '../decorators/roles.decorator.js';
 import { Role } from '../enums/role.enum.js';
 import {
@@ -82,6 +86,22 @@ export class StorageController {
       throw new BadRequestException('Invalid storage folder');
     }
     return this.ownerPrefix(user) + folder;
+  }
+
+  @Public()
+  @Get('public')
+  async getPublicFile(
+    @Query('key') key: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    if (typeof key !== 'string' || !key) {
+      throw new BadRequestException('Storage key is required');
+    }
+    const { body, contentType } = await this.storageService.getPublicObject(key);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(body);
   }
 
   @Delete()
