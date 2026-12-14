@@ -330,6 +330,7 @@ export class StudentAuthService {
           .exec()
       : null;
     const instituteName = settingsDoc?.institute?.name?.trim() || 'Tuition Institute';
+    const instituteLogo = (settingsDoc?.institute as { logo?: string | null } | undefined)?.logo ?? null;
 
     const student = user.studentId
       ? await this.studentModel.findOne({ id: user.studentId }).lean<Student>().exec()
@@ -339,6 +340,7 @@ export class StudentAuthService {
       return {
         linked: false,
         instituteName,
+        instituteLogo,
         profile: null,
         modules: [],
         classes: [],
@@ -374,7 +376,10 @@ export class StudentAuthService {
         : Promise.resolve([]),
       enrolledIds.length > 0 && this.onlineClassModel
         ? this.onlineClassModel
-            .find({ moduleId: { $in: enrolledIds } })
+            .find({
+              moduleId: { $in: enrolledIds },
+              ...(student.batch ? { batch: student.batch } : {}),
+            })
             .sort({ start: 1 })
             .lean<OnlineClass[]>()
             .exec()
@@ -532,6 +537,7 @@ export class StudentAuthService {
     return {
       linked: true,
       instituteName,
+      instituteLogo,
       profile: {
         id: student.id,
         ref: student.ref,

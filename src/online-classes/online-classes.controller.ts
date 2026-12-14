@@ -19,6 +19,10 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import {
+  type AuthenticatedUser,
+  CurrentUser,
+} from '../decorators/current-user.decorator.js';
 import { AllowedRoles } from '../decorators/roles.decorator.js';
 import { Public } from '../decorators/public.decorator.js';
 import { Role } from '../enums/role.enum.js';
@@ -47,8 +51,11 @@ export class OnlineClassesController {
   })
   async getAllClasses(
     @Query() query: QueryOnlineClassDto,
+    @CurrentUser() user?: AuthenticatedUser,
   ): Promise<OnlineClass[]> {
-    return this.onlineClassesService.findAll(query);
+    return user
+      ? this.onlineClassesService.findAll(query, user)
+      : this.onlineClassesService.findAll(query);
   }
 
   @AllowedRoles(Role.ADMIN, Role.SUPER_ADMIN, Role.TEACHER, Role.STUDENT)

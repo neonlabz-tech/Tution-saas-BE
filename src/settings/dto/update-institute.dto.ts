@@ -1,16 +1,22 @@
+import { Transform } from 'class-transformer';
 import {
   IsEmail,
   IsNotEmpty,
   IsOptional,
   IsString,
+  MaxLength,
   MinLength,
 } from 'class-validator';
 
 export class UpdateInstituteDto {
   @IsOptional()
-  @IsString()
-  @IsNotEmpty()
-  @MinLength(2)
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString({ message: 'Institute name must be a string' })
+  @IsNotEmpty({ message: 'Institute name is required' })
+  @MinLength(2, { message: 'Institute name must be at least 2 characters' })
+  @MaxLength(80, { message: 'Institute name must be at most 80 characters' })
   name?: string;
 
   @IsOptional()

@@ -7,11 +7,20 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
+import type { AuthenticatedUser } from '../decorators/current-user.decorator.js';
+import { Role } from '../enums/role.enum.js';
+import {
+  CourseModule,
+  type CourseModuleDocument,
+} from '../modules/schemas/module.schema.js';
 import {
   Notification,
   type NotificationDocument,
 } from '../notifications/schemas/notification.schema.js';
 import { Counter, type CounterDocument } from '../students/schemas/counter.schema.js';
+import { Student, type StudentDocument } from '../students/schemas/student.schema.js';
+import { Teacher, type TeacherDocument } from '../teachers/schemas/teacher.schema.js';
+import { User, type UserDocument } from '../users/schemas/user.schema.js';
 import { ClassStatus, ClassType } from '../enums/status.enum.js';
 import { CreateOnlineClassDto } from './dto/create-online-class.dto.js';
 import { QueryOnlineClassDto } from './dto/query-online-class.dto.js';
@@ -33,9 +42,24 @@ export class OnlineClassesService {
     @Optional()
     @InjectModel(Counter.name)
     private readonly counterModel?: Model<CounterDocument>,
+    @Optional()
+    @InjectModel(CourseModule.name)
+    private readonly moduleModel?: Model<CourseModuleDocument>,
+    @Optional()
+    @InjectModel(User.name)
+    private readonly userModel?: Model<UserDocument>,
+    @Optional()
+    @InjectModel(Teacher.name)
+    private readonly teacherModel?: Model<TeacherDocument>,
+    @Optional()
+    @InjectModel(Student.name)
+    private readonly studentModel?: Model<StudentDocument>,
   ) {}
 
-  async findAll(query?: QueryOnlineClassDto): Promise<OnlineClass[]> {
+  async findAll(
+    query?: QueryOnlineClassDto,
+    user?: AuthenticatedUser,
+  ): Promise<OnlineClass[]> {
     const filter: Record<string, unknown> = {};
 
     if (query?.teacherId && query.teacherId !== 'all') {
@@ -52,6 +76,31 @@ export class OnlineClassesService {
     }
     if (query?.classType && query.classType !== 'all') {
       filter.classType = query.classType;
+    }
+
+    if (user?.role === Role.TEACHER) {
+      const resolvedTeacherId = await this.resolveTeacherIdForUser(user);
+      if (!resolvedTeacherId) {
+        return [];
+      }
+      filter.teacherId = resolvedTeacherId;
+    } else if (user?.role === Role.STUDENT) {
+      const student = await this.resolveStudentForUser(user);
+      const enrolledIds = student?.moduleIds ?? [];
+      if (!student || enrolledIds.length === 0) {
+        return [];
+      }
+      if (query?.moduleId && query.moduleId !== 'all') {
+        if (!enrolledIds.includes(query.moduleId)) {
+          return [];
+        }
+        filter.moduleId = query.moduleId;
+      } else {
+        filter.moduleId = { $in: enrolledIds };
+      }
+      if (student.batch) {
+        filter.batch = student.batch;
+      }
     }
 
     if (query?.from || query?.to) {
@@ -109,6 +158,10 @@ export class OnlineClassesService {
     }
 
     const id = await this.generateSequenceId('online_class', 'CLS');
+    const resolvedTeacherId = await this.resolveClassTeacherId(
+      dto.moduleId.trim(),
+      dto.teacherId.trim(),
+    );
 
     const created = await this.onlineClassModel.create({
       id,
@@ -116,7 +169,7 @@ export class OnlineClassesService {
       classType,
       hall: dto.hall?.trim() ?? '',
       moduleId: dto.moduleId.trim(),
-      teacherId: dto.teacherId.trim(),
+      teacherId: resolvedTeacherId,
       batch: dto.batch.trim(),
       start: dto.start.trim(),
       end: dto.end.trim(),
@@ -295,5 +348,97 @@ export class OnlineClassesService {
     }
 
     return `${prefix}-001`;
+  }
+
+  private async resolveClassTeacherId(
+    moduleId: string,
+    fallbackTeacherId: string,
+  ): Promise<string> {
+    if (this.moduleModel) {
+      const mod = await this.moduleModel
+        .findOne({ $or: [{ id: moduleId }, { code: moduleId.toUpperCase() }] })
+        .select('teacherId')
+        .lean<Pick<CourseModule, 'teacherId'>>()
+        .exec();
+      if (mod?.teacherId) {
+        return mod.teacherId;
+      }
+    }
+
+    if (this.userModel && fallbackTeacherId.startsWith('USR-')) {
+      const userDoc = await this.userModel
+        .findOne({ id: fallbackTeacherId })
+        .select('teacherId')
+        .lean<Pick<User, 'teacherId'>>()
+        .exec();
+      if (userDoc?.teacherId) {
+        return userDoc.teacherId;
+      }
+    }
+
+    return fallbackTeacherId;
+  }
+
+  private async resolveTeacherIdForUser(
+    user: AuthenticatedUser,
+  ): Promise<string | null> {
+    if (this.userModel) {
+      const userDoc = await this.userModel
+        .findOne({ id: user.sub })
+        .select('teacherId email')
+        .lean<Pick<User, 'teacherId' | 'email'>>()
+        .exec();
+      if (userDoc?.teacherId) {
+        return userDoc.teacherId;
+      }
+    }
+
+    const email = user.email?.trim().toLowerCase();
+    if (this.teacherModel && email) {
+      const teacherDoc = await this.teacherModel
+        .findOne({ email })
+        .select('id')
+        .lean<Pick<Teacher, 'id'>>()
+        .exec();
+      if (teacherDoc?.id) {
+        return teacherDoc.id;
+      }
+    }
+
+    return null;
+  }
+
+  private async resolveStudentForUser(
+    user: AuthenticatedUser,
+  ): Promise<Pick<Student, 'id' | 'moduleIds' | 'batch'> | null> {
+    let studentId: string | null = null;
+    if (this.userModel) {
+      const userDoc = await this.userModel
+        .findOne({ id: user.sub })
+        .select('studentId')
+        .lean<Pick<User, 'studentId'>>()
+        .exec();
+      studentId = userDoc?.studentId ?? null;
+    }
+
+    if (!this.studentModel) return null;
+    if (studentId) {
+      return this.studentModel
+        .findOne({ id: studentId })
+        .select('id moduleIds batch')
+        .lean<Pick<Student, 'id' | 'moduleIds' | 'batch'>>()
+        .exec();
+    }
+
+    const email = user.email?.trim().toLowerCase();
+    if (email) {
+      return this.studentModel
+        .findOne({ email })
+        .select('id moduleIds batch')
+        .lean<Pick<Student, 'id' | 'moduleIds' | 'batch'>>()
+        .exec();
+    }
+
+    return null;
   }
 }
