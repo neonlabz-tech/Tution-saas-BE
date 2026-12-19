@@ -6,24 +6,24 @@ import {
 } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import { AppModule, ObserveInstrument } from './app.module.js';
+import { AppModule, ObserveInstrument } from './app.module';
 import {
   AllExceptionsFilter,
   HttpExceptionFilter,
-} from './common/filters/index.js';
+} from './common/filters/index';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule, {
     instrument: ObserveInstrument,
   });
-  const allowedOrigins = (
-    process.env.CORS_ORIGINS ??
-    'https://tution-saas-fe.vercel.app,http://localhost:3000,http://localhost:3001'
-  )
-    .split(',')
-    .map((origin) => origin.trim())
-    .filter(Boolean);
+  const allowedOrigins = [
+    'https://tudy.lk',
+    'https://portal.tudy.lk',
+    'https://tution-saas-fe.vercel.app',
+    'http://localhost:3000',
+    'http://localhost:3001'
+  ];
 
   app.enableCors({
     origin: (
@@ -114,4 +114,4 @@ async function bootstrap() {
   logger.log(`Swagger running on http://localhost:${port}/api/docs`);
 }
 
-await bootstrap();
+bootstrap();
